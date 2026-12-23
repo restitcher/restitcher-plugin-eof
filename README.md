@@ -43,6 +43,18 @@ What doesn't, and Restitcher tells you:
 It only reads; it can't save `.eof` files. How the files are put together is in [`src/file.rs`](src/file.rs). It was worked out from sample files and
 Embird's public manual; no part of the program is used. The samples are not in this repository: the files for the tests are built in code.
 
+## How well it does
+
+Restitcher has a [bar for plugins](https://github.com/restitcher/restitcher/blob/main/docs/PLUGINS.md#the-bar): at least five different designs, sewn before
+and after, have to pass `restitcher compare`. **This plugin doesn't pass it yet:** only version 26 files have Embird's own stitches to compare with, and only two
+were available (December 2026):
+
+- One passes: 98% of the same area, stitch directions 3 degrees off.
+- The other fails in one place: a fill with an Embird pattern has less thread in the middle, because a plain fill is used instead. Restitcher warns about that.
+
+What is missing: three or more designs saved by a current Embird, best with patterned fills, outlines sewn as satin, and lettering. Files from version 2 and 3
+are only checked for shapes, order and colors.
+
 ## Tests
 
 `cargo test`. After a change, also sew a design in the program you convert to and compare it with the original: stitch count, thread length and covered area.
