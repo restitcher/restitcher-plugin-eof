@@ -222,15 +222,38 @@ type NewNode = (u8, u8, Vec<f32>);
 type New = (u8, u8, u8, Vec<u8>, [u8; 3], Vec<NewNode>);
 
 fn new_design(objects: &[New]) -> Vec<u8> {
+    sewn_design(objects, &vec![&[][..]; objects.len()])
+}
+
+/// The finished stitches, changed the way Embird does it (see `finished` in `file.rs`).
+fn new_stitches(all: &[Point]) -> Vec<u8> {
+    let mut all = all.to_vec();
+    for four in all.chunks_mut(4) {
+        if let [_, a, b, ..] = four {
+            std::mem::swap(&mut a[0], &mut b[0]);
+        }
+        four[0].reverse();
+    }
+    for p in all.iter_mut().skip(2).step_by(53) {
+        p[1] += 1.1382 * p[0];
+    }
+    all.iter().flat_map(|p| p.iter().flat_map(|v| ((v * 10.0) as f32).to_le_bytes()).chain([0]).collect::<Vec<_>>()).collect()
+}
+
+fn sewn_design(objects: &[New], sewn: &[&[Point]]) -> Vec<u8> {
+    let sewn: Vec<&[Point]> = sewn.iter().map(|s| if s.is_empty() { &[[0.0; 2]; 7][..] } else { s }).collect();
+    let all = sewn.concat();
+    let mut first = 1;
     let nodes: usize = objects.iter().map(|o| o.5.len()).sum();
     let mut b = design("26.0", &[]);
-    for (i, v) in [nodes, objects.len(), 7].iter().enumerate() {
+    for (i, v) in [nodes, objects.len(), all.len()].iter().enumerate() {
         b[0x147 + 4 * i..0x14b + 4 * i].copy_from_slice(&(*v as u32).to_le_bytes());
     }
     let mut end = 0;
-    for (kind, again, flags, settings, rgb, nodes) in objects {
+    for ((kind, again, flags, settings, rgb, nodes), sewn) in objects.iter().zip(sewn) {
         end += nodes.len() as u32;
-        b.extend([1u32, 7].iter().flat_map(|v| v.to_le_bytes()));
+        b.extend([first, sewn.len() as u32].iter().flat_map(|v| v.to_le_bytes()));
+        first += sewn.len() as u32;
         b.extend([1, *kind, 0, 1]);
         b.extend(end.to_le_bytes());
         b.extend([0, *again, 0, rgb[0], rgb[1], rgb[2], 0xff]);
@@ -241,7 +264,7 @@ fn new_design(objects: &[New]) -> Vec<u8> {
     for (i, (kind, flags, points)) in objects.iter().flat_map(|o| &o.5).enumerate() {
         b.extend(new_node(i as u32, *kind, *flags, points));
     }
-    b.resize(b.len() + 7 * 9, 0);
+    b.extend(new_stitches(&all));
     b.extend(b"and more");
     b
 }
@@ -270,7 +293,7 @@ fn a_current_file() {
         (5, 11, 1, vec![], GRAY, vec![(0x21, 0, vec![1.5, 1.5, 5.0, 1.5])]),
     ]))
     .unwrap();
-    assert_eq!((doc.source.format_version.as_deref(), codes(&doc)), (Some("26.0"), vec![("fill-pattern", None)]));
+    assert_eq!((doc.source.format_version.as_deref(), codes(&doc)), (Some("26.0"), vec![("fill-pattern", None), ("satin-angles-unknown", Some(1))]));
     // the same color number, two colors
     let threads: Vec<_> = doc.palette.iter().map(|t| (t.id.as_str(), t.hex.as_str())).collect();
     assert_eq!(threads, [("t1-0000ff", "#0000ff"), ("t1-777777", "#777777")]);
@@ -283,17 +306,56 @@ fn a_current_file() {
     assert_eq!((satin.thread.as_deref(), run.path.as_deref()), (Some("t1-777777"), Some("M 1.5,1.5 L 5,1.5")));
 }
 
+/// Lines across with a step along the side in between.
+fn across(from: Point, count: usize, wide: f64, slant: f64) -> Vec<Point> {
+    let line = |i: usize| [0.0, wide].map(|x| [from[0] + x, from[1] + 0.4 * i as f64 + slant * x]);
+    (0..count).flat_map(|i| if i % 2 == 0 { line(i) } else { let [a, b] = line(i); [b, a] }).collect()
+}
+
 #[test]
 fn fills_that_are_sewn_as_satin() {
     let more = |satin| [&[0x64, 0, 1, 1, 1, 0, satin][..], &[0; 13]].concat();
     let fill = |flags, settings| (6, 9, flags, settings, BLUE, new_square(1.0, 9.0, 0x23, 0x24));
-    let file = new_design(&[fill(1, more(1)), fill(1, more(0)), fill(0, [fill_settings(0, 0, [50, -50]), more(1)].concat()), fill(3, vec![])]);
-    let satin = |file: &[u8]| codes(&read(file).unwrap()).iter().find(|c| c.0 == "fill-sewn-as-satin").map(|c| c.1);
-    assert_eq!(satin(&file), Some(Some(2)));
+    let objects = [fill(1, more(1)), fill(1, more(0)), fill(0, [fill_settings(0, 0, [50, -50]), more(1)].concat()), fill(3, vec![])];
+    // a line along the shape first, as underlay
+    let sewn = [vec![[5.0, 1.0], [5.0, 4.0], [5.0, 8.0]], across([1.0, 1.0], 21, 8.0, 0.0)].concat();
+    let mut file = sewn_design(&objects, &[&sewn, &[], &[], &[]]);
+    let doc = read(&file).unwrap();
+    let o = doc.objects.as_ref().unwrap();
+    assert_eq!(o.iter().map(|o| o.kind).collect::<Vec<_>>(), [ObjectKind::Satin, ObjectKind::Fill, ObjectKind::Satin, ObjectKind::Fill]);
+    // found in the stitches
+    let [a, b] = o[0].rails.as_ref().unwrap();
+    assert!((a.starts_with("M 1,1 L ") && b.starts_with("M 9,1 L ")) || (b.starts_with("M 1,1 L ") && a.starts_with("M 9,1 L ")), "{a} | {b}");
+    assert!(a.ends_with(",9") && b.ends_with(",9"), "{a} | {b}");
+    let s = o[0].stitch.as_ref().unwrap();
+    assert_eq!((s.spacing_mm.clone(), s.pattern.as_deref()), (Some(Size::Fixed(0.4)), Some("parallel")));
+    assert!(codes(&doc).contains(&("satin-from-stitches", Some(1))));
+    // without stitches there is only the shape
+    assert_eq!((o[2].rails.is_none(), o[2].outline.as_ref().unwrap().outline.as_str()), (true, "M 1,1 L 9,1 L 9,9 L 1,9 L 1,1 Z"));
     // the last one uses the design's defaults
-    let mut file = file;
     file[0x640 + 6] = 1;
-    assert_eq!(satin(&file), Some(Some(3)));
+    assert_eq!(read(&file).unwrap().objects.unwrap()[3].kind, ObjectKind::Satin);
+}
+
+#[test]
+fn the_directions_in_a_column_come_from_its_stitches() {
+    // two sides, 0 to 12 mm; the points on the right one are not across from those on the left one
+    let nodes = || vec![(8, 0, vec![0.0, 0.0, 0.0, 8.0, 3.0, 0.0, 3.0, 2.0]), (8, 0x0c, vec![0.0, 12.0, 3.0, 12.0])];
+    let column = |again| (u8::from(again == 6), again, 3, vec![], GRAY, nodes());
+    let sewn = across([0.0, 1.0], 26, 3.0, 0.1);
+    // wide ones go back the same way
+    let twice: Vec<Point> = (0..26).map(|i| f64::from(i) * 0.4 + 1.0).flat_map(|y| [[0.0, y - 0.1], [3.0, y + 0.4]]).collect();
+    let doc = read(&sewn_design(&[column(6), column(5), column(6), column(6)], &[&sewn, &sewn, &twice, &[]])).unwrap();
+    let o = doc.objects.as_ref().unwrap();
+    for o in &o[..3] {
+        assert!(o.rungs.len() >= 2 && o.guessed.contains(&"rungs".to_string()));
+        assert!(o.rungs.iter().all(|[a, b]| ((b[1] - a[1]) - 0.3).abs() < 0.05), "{:?}", o.rungs);
+    }
+    let patterns: Vec<_> = o.iter().map(|o| o.stitch.as_ref().unwrap().pattern.as_deref()).collect();
+    assert_eq!(patterns[..3], [Some("parallel"), Some("parallel"), None]);
+    // nothing to take them from: better none than wrong ones
+    assert!(o[3].rungs.is_empty());
+    assert_eq!(codes(&doc), [("satin-angles-unknown", Some(1))]);
 }
 
 #[test]

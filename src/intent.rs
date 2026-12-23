@@ -1,15 +1,18 @@
 //! From what is in the file to the embroidery intent format.
 //!
-//! Density 4.0 is 0.2 mm between the rows (Embird's public manual), so 0.4 mm on the same edge of a column.
+//! Density 4.0 is 0.2 mm between the rows of a fill (Embird's public manual). A satin has a line across every 0.4 mm. In narrow
+//! ones the lines are parallel, with a small step along the side in between; wide ones go back the same way, so they have twice as many.
+//! Measured in version 26; the older files have no finished stitches to see it from, so they get a zigzag.
 
 use crate::file::{Design, Kind, Piece, Shape};
+use crate::satin;
 use embroidery_intent::{After, Area, Document, Object, ObjectKind, Point, Severity, Size, Stitch, Thread, Underlays, Warning};
 use serde_json::{json, Map, Value};
 
 const DENSITY: f64 = 4.0; // what Embird starts with
 
 pub fn document(design: &Design) -> Document {
-    let mut out = Out { design, doc: Document::design("eof"), objects: vec![] };
+    let mut out = Out { design, doc: Document::design("eof"), objects: vec![], found: 0, no_directions: 0 };
     out.doc.source.format_version = Some(design.version.clone());
     out.doc.title = Some(design.name.clone()).filter(|n| !n.is_empty() && n != "Design Name");
     for o in &design.objects {
@@ -20,13 +23,16 @@ pub fn document(design: &Design) -> Document {
         let text = "outlines are read as a plain running line; Embird may sew them as satin or a pattern";
         out.warn("outline-style-unknown", text.into(), Some(count(Kind::Outline)));
     }
-    if count(Kind::Fill) > 0 {
+    if design.objects.iter().any(|o| o.kind == Kind::Fill && !o.as_satin) {
         out.warn("fill-pattern", "Embird's fill patterns have no match elsewhere; a plain fill with 4 mm stitches is used".into(), None);
     }
-    let as_satin = design.objects.iter().filter(|o| o.as_satin).count() as u32;
-    if as_satin > 0 {
-        let text = "Embird sews these fills as satin along their shape; here they are plain fills, which take more thread";
-        out.warn("fill-sewn-as-satin", text.into(), Some(as_satin));
+    if out.found > 0 {
+        let text = "Embird finds the columns of these satins by itself; here they were taken from its finished stitches";
+        out.warn("satin-from-stitches", text.into(), Some(out.found));
+    }
+    if out.no_directions > 0 {
+        let text = "Embird works out the stitch angles in these columns by itself and the file has no stitches to take them from; they are spread evenly";
+        out.warn("satin-angles-unknown", text.into(), Some(out.no_directions));
     }
     if design.lost_openings > 0 {
         out.warn("opening-without-fill", "openings that don't follow a fill are left out".into(), Some(design.lost_openings));
@@ -40,6 +46,10 @@ struct Out<'a> {
     design: &'a Design,
     doc: Document,
     objects: Vec<Object>,
+    /// How many satins got their sides from stitches.
+    found: u32,
+    /// How many automatic columns have no stitches to take the directions from.
+    no_directions: u32,
 }
 
 impl Out<'_> {
@@ -68,6 +78,40 @@ impl Out<'_> {
         self.objects.push(Object { id, kind, thread: Some(thread), after: Some(After::Auto), ext, ..o });
     }
 
+    /// A fill that Embird sews as satin: columns if its stitches show them, otherwise the shape.
+    fn shape_as_satin(&mut self, o: &crate::file::Object, areas: Vec<Area>, group: &Value) {
+        let block = o.settings.as_deref().or(self.design.fill.as_deref());
+        let (density, _) = density(block);
+        let stitch = Some(across(density));
+        let underlay = Some(Underlays::Auto("auto".into()));
+        let ring = |d: &str| satin::ring_area(&corners(d));
+        let size: f64 = areas.iter().map(|a| ring(&a.outline) - a.holes.iter().map(|h| ring(h)).sum::<f64>()).sum();
+        if let Some(columns) = satin::columns(&o.sewn, size) {
+            self.found += 1;
+            for lines in columns {
+                let side = |i: usize| lines.iter().map(|l| l[i]).map(|p| format!("{},{}", round(p[0]), round(p[1]))).collect::<Vec<_>>();
+                self.push(o, ObjectKind::Satin, group.clone(), Object {
+                    rails: Some([0, 1].map(|i| format!("M {}", side(i).join(" L ")))),
+                    rungs: lines.iter().map(|l| l.map(round_point)).collect(),
+                    stitch: stitch.clone(),
+                    underlay: underlay.clone(),
+                    guessed: list(&[("rails", true), ("rungs", true), ("underlay", true)]),
+                    ..Default::default()
+                });
+            }
+            return;
+        }
+        for area in areas {
+            self.push(o, ObjectKind::Satin, group.clone(), Object {
+                outline: Some(area),
+                stitch: stitch.clone(),
+                underlay: underlay.clone(),
+                guessed: list(&[("underlay", true)]),
+                ..Default::default()
+            });
+        }
+    }
+
     fn add(&mut self, o: &crate::file::Object) {
         let group = json!({"group": o.group});
         let auto = || Some(Underlays::Auto("auto".into()));
@@ -82,17 +126,37 @@ impl Out<'_> {
                     if !ring {
                         rungs.push(part[part.len() - 1].map(|p| p.to));
                     }
+                    let mut stitch = across(density);
+                    let mut measured = false;
+                    if o.sewn.is_empty() {
+                        stitch.pattern = None;
+                    } else {
+                        let [a, b] = sides.each_ref().map(|s| drawn(s));
+                        let (lines, crossings) = satin::directions(&o.sewn, [&a, &b]);
+                        let long = (length(&a) + length(&b)) / 2.0;
+                        if crossings as f64 * density * 0.1 > TWICE * long {
+                            stitch.pattern = None;
+                        }
+                        if !lines.is_empty() && !ring {
+                            (rungs, measured) = (lines, true);
+                        }
+                    }
+                    if o.automatic && !measured {
+                        rungs.clear();
+                        self.no_directions += 1;
+                    }
                     rungs.retain(|[a, b]| !near(*a, *b));
                     self.push(o, ObjectKind::Satin, group.clone(), Object {
                         rails: Some(sides.map(|s| path(&s, ring))),
                         rungs: rungs.into_iter().map(|r| r.map(round_point)).collect(),
-                        stitch: Some(Stitch { spacing_mm: Some(Size::Fixed(round(density * 0.1))), ..Default::default() }),
+                        stitch: Some(stitch),
                         underlay: auto(),
-                        guessed: list(&[("stitch.spacing_mm", guess), ("underlay", true)]),
+                        guessed: list(&[("rungs", measured), ("stitch.spacing_mm", guess), ("underlay", true)]),
                         ..Default::default()
                     });
                 }
             }
+            (Shape::Edges(edges, openings), _) if o.as_satin => self.shape_as_satin(o, areas(edges, openings), &group),
             (Shape::Edges(edges, openings), _) => {
                 let block = settings.or(self.design.fill.as_deref());
                 let (density, guess) = density(block);
@@ -164,6 +228,33 @@ fn density(block: Option<&[u8]>) -> (f64, bool) {
     }
 }
 
+/// From this many lines across for every one expected, a column goes back the same way (it would be 2, but the narrow ends don't; seen: up to 1.25 and from 1.38).
+const TWICE: f64 = 1.3;
+
+fn length(line: &[Point]) -> f64 {
+    line.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum()
+}
+
+/// Straight across, a step along the side, straight back.
+fn across(density: f64) -> Stitch {
+    Stitch { spacing_mm: Some(Size::Fixed(round(density * 0.1))), pattern: Some("parallel".into()), ..Default::default() }
+}
+
+/// The points along a line, close together where it bends.
+fn drawn(pieces: &[Piece]) -> Vec<Point> {
+    let mut out = vec![pieces[0].from];
+    for p in pieces {
+        if let Some(half) = p.half {
+            let control = [0, 1].map(|i| 2.0 * half[i] - (p.from[i] + p.to[i]) / 2.0);
+            out.extend((1..16).map(|k| f64::from(k) / 16.0).map(|t| {
+                [0, 1].map(|i| (1.0 - t) * (1.0 - t) * p.from[i] + 2.0 * t * (1.0 - t) * control[i] + t * t * p.to[i])
+            }));
+        }
+        out.push(p.to);
+    }
+    out
+}
+
 fn near(a: Point, b: Point) -> bool {
     (a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02
 }
@@ -201,6 +292,12 @@ fn inside(p: Point, ring: &[Point]) -> bool {
 /// To a ten-thousandth of a millimetre.
 fn round(v: f64) -> f64 {
     format!("{v:.4}").parse().unwrap_or(v)
+}
+
+/// The points on a path that this file wrote; curves count as straight.
+fn corners(d: &str) -> Vec<Point> {
+    let numbers = |s: &str| s.split_once(',').and_then(|(x, y)| Some([x.parse().ok()?, y.parse().ok()?]));
+    d.split(['M', 'L', 'C', 'Z']).filter_map(|part| numbers(part.split_whitespace().last()?)).collect()
 }
 
 fn round_point(p: Point) -> Point {

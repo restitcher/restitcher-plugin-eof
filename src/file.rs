@@ -21,9 +21,9 @@
 //! Version 26 has the same parts with these differences:
 //! - the points count in 0.1 mm, as two f32
 //! - object: u32 number of its first stitch, u32 stitches, color number, kind, group, 1, u32 end, 0 or 1, type, 0 or 1, RGB, 0xff, 159 bytes, flags
-//! - two more kinds: 1/6 is another column (nodes 0x07/0x08) and 6/10 (node 0x27) cuts an opening into the fill before it
+//! - two more kinds: 1/6 is an automatic column (nodes 0x07/0x08), where the two sides don't belong together point by point, and 6/10 (node 0x27) cuts an opening into the fill before it
 //! - node: one more byte (0) after the flags, and the bytes of the points are changed by where they are, see [`plain`]
-//! - after the nodes come the finished stitches, 9 bytes each, and more that isn't needed here
+//! - after the nodes come the finished stitches, 9 bytes each (see [`finished`]), and more that isn't needed here
 //!
 //! Version 6 changes the points in another way that isn't known, so this reader stops there and says so.
 
@@ -119,6 +119,10 @@ pub struct Object {
     pub settings: Option<Vec<u8>>,
     /// A fill that Embird sews as satin, following its shape. Only known for version 26.
     pub as_satin: bool,
+    /// An automatic column: Embird finds the directions of the stitches by itself.
+    pub automatic: bool,
+    /// Its finished stitches; only for satins.
+    pub sewn: Vec<Point>,
     pub shape: Shape,
 }
 
@@ -177,6 +181,26 @@ impl<'a> Data<'a> {
         let from = if no_start { before.ok_or("a line has no starting point")? } else { self.point()? };
         Ok(Piece { from, to: self.point()?, half: if curve { Some(self.point()?) } else { None } })
     }
+}
+
+/// The finished stitches of version 26 in the order they are sewn. `None` if they don't make sense.
+///
+/// A stitch is x and y as f32 and a type. In every group of four the first has x and y the other way round, and the second and third have each
+/// other's x. Before that, every 53rd has a part of its x added to y.
+fn finished(data: &[u8]) -> Option<Vec<Point>> {
+    const PART: f64 = 1.1382; // measured
+    let number = |b: &[u8]| f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])) / NEW_UNITS;
+    let mut out: Vec<Point> = data.as_chunks::<9>().0.iter().map(|b| [number(b), number(&b[4..])]).collect();
+    for p in out.iter_mut().skip(2).step_by(53) {
+        p[1] -= PART * p[0];
+    }
+    for four in out.chunks_mut(4) {
+        four[0].reverse();
+        if let [_, a, b, ..] = four {
+            std::mem::swap(&mut a[0], &mut b[0]);
+        }
+    }
+    out.iter().flatten().all(|v| v.abs() < FARTHEST).then_some(out)
 }
 
 fn u32_at(data: &[u8], at: usize) -> u32 {
@@ -243,9 +267,12 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
     let mut last = 0;
     for i in 1..=count {
         let (color, kind, again, group, end, rgb);
+        let mut sewn = 0..0;
         if major == 26 {
             let head = d.take(182)?;
             (color, kind, group, end, again) = (head[8], head[9], head[10], u32_at(head, 12), head[17]);
+            let first = (u32_at(head, 0) as usize).saturating_sub(1);
+            sewn = first..first + u32_at(head, 4) as usize;
             rgb = Some(format!("#{:02x}{:02x}{:02x}", head[19], head[20], head[21]));
         } else {
             let head = d.take(8)?;
@@ -271,7 +298,7 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
         }
         // seen in 14 fills from Embird: 1 in the 12 that were sewn as satin, 0 in the other two
         let as_satin = major == 26 && kind == Kind::Fill && more.or(fill.map(|k| &data[k + 37..k + 57])).is_some_and(|b| b[6] == 1);
-        heads.push((color, rgb, kind, group, settings, as_satin, end - last));
+        heads.push((color, rgb, kind, group, settings, (as_satin, again == 6, major == 26 && kind == Kind::Column, sewn), end - last));
         last = end;
     }
     if last != nodes {
@@ -279,10 +306,11 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
     }
 
     let mut objects: Vec<Object> = vec![];
+    let mut ranges = vec![];
     let mut lost_openings = 0;
     let mut number = 0;
     let mut here = None; // a line can go on from the object before it
-    for (color, rgb, kind, group, settings, as_satin, count) in heads {
+    for (color, rgb, kind, group, settings, (as_satin, automatic, column, range), count) in heads {
         let (mut sides, mut edges, mut line) = (vec![], vec![], vec![]);
         for _ in 0..count {
             let (node, flags) = (d.byte()?, d.byte()?);
@@ -326,10 +354,15 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
             }
             _ => Shape::Line(line),
         };
-        objects.push(Object { color, rgb, kind, group, settings, as_satin, shape });
+        objects.push(Object { color, rgb, kind, group, settings, as_satin, automatic, sewn: vec![], shape });
+        ranges.push(if as_satin || column { range } else { 0..0 });
     }
     if major == 26 {
-        d.take(9 * stitches as usize)?; // the finished stitches; the shapes are what counts here
+        // the shapes are what counts; the stitches only help to find the sides of satins
+        let all = finished(d.take(9 * stitches as usize)?).unwrap_or_default();
+        for (o, range) in objects.iter_mut().zip(ranges) {
+            o.sewn = all.get(range).unwrap_or_default().to_vec();
+        }
     } else if d.at != data.len() {
         return Err("the points don't end where the file ends".into());
     }

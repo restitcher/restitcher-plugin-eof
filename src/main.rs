@@ -2,6 +2,7 @@
 
 mod file;
 mod intent;
+mod satin;
 #[cfg(test)]
 mod tests;
 

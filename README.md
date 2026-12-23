@@ -36,7 +36,8 @@ The first line of the file says which version it is. If you have a current Embir
 What doesn't, and Restitcher tells you:
 
 - Embird's fill patterns and underlay
-- Fills that Embird sews as satin along their shape become plain fills. They look the same from a distance but take more thread.
+- The directions of the stitches in automatic columns, and the columns in a fill that is sewn as satin: Embird works those out by itself. In version 26 they are
+  taken from the finished stitches in the file. Version 2 and 3 have none, so check the angles of columns there.
 - The style of an outline: it becomes a running line
 
 It only reads; it can't save `.eof` files. How the files are put together is in [`src/file.rs`](src/file.rs). It was worked out from sample files and
