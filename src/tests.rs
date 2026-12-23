@@ -1,0 +1,356 @@
+//! The files here are built by hand, byte by byte; nothing comes from Embird or its samples.
+
+use crate::{file, intent};
+use embroidery_intent::*;
+
+struct Built<'a> {
+    kind: &'a str,
+    color: u8,
+    flags: u8,
+    settings: Vec<u8>,
+    nodes: Vec<Vec<u8>>,
+}
+
+fn node(kind: u8, flags: u8, points: &[f64]) -> Vec<u8> {
+    let units = points.iter().flat_map(|v| ((v * 120.0).round() as u16).to_le_bytes());
+    [kind, flags].into_iter().chain(units).collect()
+}
+
+/// Density 4.0, a pattern, an angle, and the angles of two underlays.
+fn fill_settings(pattern: i16, angle: i16, under: [i16; 2]) -> Vec<u8> {
+    let mut b = 4f32.to_le_bytes().to_vec();
+    b.extend([0, 0, 0, 0, 1, 1, 1, 1]);
+    b.extend([pattern, angle, under[0], under[1]].iter().flat_map(|v| v.to_le_bytes()));
+    b.resize(37, 0);
+    b
+}
+
+fn design(version: &str, objects: &[Built]) -> Vec<u8> {
+    let mut b = vec![0; 0x640];
+    let head = format!(" Embird Compact Format v{version}");
+    b[..0x21].fill(b' ');
+    b[..head.len()].copy_from_slice(head.as_bytes());
+    for (i, color) in [[0x12, 0x34, 0x56], [255, 0, 0]].iter().enumerate() {
+        for (k, v) in color.iter().enumerate() {
+            b[0x21 + i + 49 * k] = *v;
+        }
+    }
+    let nodes: usize = objects.iter().map(|o| o.nodes.len()).sum();
+    for (i, v) in [nodes, objects.len(), 1234].iter().enumerate() {
+        b[0x147 + 4 * i..0x14b + 4 * i].copy_from_slice(&(*v as u32).to_le_bytes());
+    }
+    b[0x153..0x158].copy_from_slice(b"\x04Test");
+    b[0x61b..0x640].copy_from_slice(&fill_settings(0, 0, [50, -50]));
+    b.extend(b"\x64\0");
+    b.resize(b.len() + 60, 0);
+    for i in 0..10 {
+        b.extend(b"\x01\0\x0f");
+        b.extend(format!("User Defined {i:02}").bytes());
+        b.resize(b.len() + 20, 0);
+        b.extend(b"\x88\x13\x10\x27\x88\x13");
+    }
+    let mut end = 0;
+    for o in objects {
+        end += o.nodes.len() as u32;
+        let (kind, again) = match o.kind {
+            "satin" => (0, 5),
+            "outline" => (4, 8),
+            "run" => (5, 11),
+            "fill" => (6, 9),
+            _ => (7, 7),
+        };
+        b.extend([o.color, kind, 0]);
+        b.extend(end.to_le_bytes());
+        b.push(again);
+        if version.starts_with('3') {
+            b.resize(b.len() + 40, 0);
+        }
+        b.push(o.flags);
+        b.extend(&o.settings);
+    }
+    b.extend(objects.iter().flat_map(|o| o.nodes.concat()));
+    b
+}
+
+fn square(by: f64) -> Vec<Vec<u8>> {
+    let p = |x: f64, y: f64| [x + by, y + by];
+    vec![
+        node(0x23, 0, &[p(10.0, 10.0), p(30.0, 10.0)].concat()),
+        node(0x23, 4, &p(30.0, 30.0)),
+        node(0x23, 4, &p(10.0, 30.0)),
+        node(0x24, 4, &p(10.0, 10.0)),
+    ]
+}
+fn square_with_a_hole() -> Vec<Vec<u8>> {
+    let hole = [node(0x23, 0, &[15.0, 15.0, 20.0, 15.0]), node(0x23, 4, &[20.0, 20.0]), node(0x24, 4, &[15.0, 15.0])];
+    [square(0.0), hole.to_vec()].concat()
+}
+fn column() -> Vec<Vec<u8>> {
+    vec![node(3, 1, &[0.0, 0.0, 10.0, 0.0, 5.0, 2.5, 0.0, 4.0, 10.0, 4.0]), node(4, 0x0c, &[20.0, 0.0, 20.0, 5.0])]
+}
+fn filled(nodes: Vec<Vec<u8>>) -> Built<'static> {
+    Built { kind: "fill", color: 1, flags: 3, settings: vec![], nodes }
+}
+fn filled_its_own_way(nodes: Vec<Vec<u8>>) -> Built<'static> {
+    Built { flags: 2, settings: fill_settings(5, 30, [80, -20]), ..filled(nodes) }
+}
+fn satin(color: u8) -> Built<'static> {
+    Built { kind: "satin", color, flags: 3, settings: vec![], nodes: column() }
+}
+
+fn read(data: &[u8]) -> Result<Document, String> {
+    let doc = intent::document(&file::parse(data)?);
+    // what comes out must also pass the format's own checks
+    assert_eq!(parse(&serde_json::to_string(&doc).unwrap()).as_ref(), Ok(&doc));
+    Ok(doc)
+}
+fn objects(data: &[u8]) -> Vec<Object> {
+    read(data).unwrap().objects.unwrap()
+}
+fn codes(doc: &Document) -> Vec<(&str, Option<u32>)> {
+    doc.warnings.iter().map(|w| (w.code.as_str(), w.count)).collect()
+}
+
+#[test]
+fn a_fill_with_a_hole() {
+    for version in ["2.0", "2.1", "3.1"] {
+        let doc = read(&design(version, &[filled_its_own_way(square_with_a_hole())])).unwrap();
+        assert_eq!((doc.title.as_deref(), doc.source.format_version.as_deref()), (Some("Test"), Some(version)));
+        assert_eq!(doc.palette, [Thread { id: "t1".into(), hex: "#ff0000".into(), ..Default::default() }]);
+        assert_eq!(codes(&doc), [("fill-pattern", None)]);
+        assert_eq!(doc.ext["eof"]["stitches"], 1234);
+        let [o] = doc.objects.as_deref().unwrap() else { panic!() };
+        let [area] = o.areas.as_slice() else { panic!() };
+        assert_eq!(area.outline, "M 10,10 L 30,10 L 30,30 L 10,30 L 10,10 Z");
+        assert_eq!(area.holes, ["M 15,15 L 20,15 L 20,20 L 15,15 Z"]);
+        let stitch = o.stitch.as_ref().unwrap();
+        assert_eq!((&stitch.spacing_mm, stitch.angle_deg), (&Some(Size::Fixed(0.2)), Some(30.0)));
+        assert_eq!(o.guessed, ["stitch.length_mm", "underlay"]);
+        assert_eq!(serde_json::to_value(&o.ext["eof"]).unwrap(), serde_json::json!({"group": 0, "pattern": 5, "underlay_angles_deg": [80, -20]}));
+    }
+}
+
+#[test]
+fn two_separate_areas() {
+    assert_eq!(objects(&design("2.0", &[filled([square(0.0), square(50.0)].concat())]))[0].areas.len(), 2);
+}
+
+#[test]
+fn defaults_of_the_design() {
+    let file = design("2.0", &[filled(square(0.0))]);
+    let o = &objects(&file)[0];
+    let stitch = o.stitch.as_ref().unwrap();
+    assert_eq!((&stitch.spacing_mm, stitch.angle_deg), (&Some(Size::Fixed(0.2)), Some(0.0)));
+    assert_eq!(o.guessed, ["stitch.length_mm", "underlay"]);
+
+    // without them, the values are ours and marked so
+    let mut file = file;
+    file[0x61b] = 1;
+    assert_eq!(objects(&file)[0].guessed, ["stitch.spacing_mm", "stitch.angle_deg", "stitch.length_mm", "underlay"]);
+}
+
+#[test]
+fn a_column_goes_through_its_halfway_point() {
+    let o = &objects(&design("2.0", &[satin(0)]))[0];
+    let [left, right] = o.rails.as_ref().unwrap();
+    assert_eq!(right, "M 0,4 L 10,4 L 20,5");
+    let n: Vec<f64> = left.split([' ', ',']).filter_map(|v| v.parse().ok()).collect();
+    assert!(((n[1] + 3.0 * n[3] + 3.0 * n[5] + n[7]) / 8.0 - 2.5).abs() < 1e-3, "{left}");
+    assert_eq!(o.rungs, [[[0.0, 0.0], [0.0, 4.0]], [[10.0, 0.0], [10.0, 4.0]], [[20.0, 0.0], [20.0, 5.0]]]);
+    assert_eq!(o.stitch.as_ref().unwrap().spacing_mm, Some(Size::Fixed(0.4)));
+    assert_eq!(o.guessed, ["stitch.spacing_mm", "underlay"]);
+}
+
+#[test]
+fn a_column_that_closes_is_a_ring() {
+    let nodes = vec![
+        node(3, 0, &[10.0, 10.0, 20.0, 10.0, 13.0, 12.0, 17.0, 12.0]),
+        node(3, 0x0c, &[15.0, 20.0, 15.0, 16.0]),
+        node(4, 0x0c, &[10.0, 10.0, 13.0, 12.0]),
+    ];
+    let o = &objects(&design("2.0", &[Built { nodes, ..satin(0) }]))[0];
+    assert_eq!(o.rails.as_ref().unwrap()[0], "M 10,10 L 20,10 L 15,20 L 10,10 Z");
+    assert_eq!(o.rungs.len(), 3);
+}
+
+#[test]
+fn order_colors_and_lines() {
+    let run = Built { kind: "run", color: 0, flags: 0, settings: vec![0, 0x1f, 5], nodes: vec![node(0x21, 0, &[1.0, 1.0, 5.0, 1.0])] };
+    let by_hand = vec![node(0x2c, 0, &[1.0, 2.0, 3.0, 4.0]), node(0x2c, 8, &[5.0, 6.0])];
+    let manual = Built { kind: "manual", color: 0, flags: 1, settings: vec![], nodes: by_hand };
+    let o = objects(&design("2.0", &[run, filled(square(0.0)), manual]));
+    let order: Vec<_> = o.iter().map(|o| (o.id.as_str(), o.kind, o.thread.as_deref().unwrap())).collect();
+    assert_eq!(order, [("o1", ObjectKind::Run, "t0"), ("o2", ObjectKind::Fill, "t1"), ("o3", ObjectKind::Manual, "t0")]);
+    assert_eq!((o[0].stitch.as_ref().unwrap().length_mm.clone(), o[0].guessed.len()), (Some(Size::Fixed(3.1)), 0));
+    assert_eq!(o[2].points, [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]);
+}
+
+#[test]
+fn an_outline_is_a_line_and_says_so() {
+    let nodes = vec![node(0x20, 0, &[1.0, 1.0, 5.0, 1.0]), node(0x20, 0, &[9.0, 9.0, 12.0, 9.0])];
+    for (version, flags) in [("2.0", 3), ("3.1", 7)] {
+        let doc = read(&design(version, &[Built { kind: "outline", color: 0, flags, settings: vec![], nodes: nodes.clone() }])).unwrap();
+        assert_eq!(codes(&doc), [("outline-style-unknown", Some(1))]);
+        // two pieces that don't touch are two lines
+        let paths: Vec<_> = doc.objects.as_ref().unwrap().iter().map(|o| o.path.as_deref().unwrap()).collect();
+        assert_eq!(paths, ["M 1,1 L 5,1", "M 9,9 L 12,9"]);
+    }
+}
+
+#[test]
+fn a_color_outside_the_table_is_black_and_says_so() {
+    let doc = read(&design("2.0", &[satin(200)])).unwrap();
+    assert_eq!((doc.palette[0].hex.as_str(), codes(&doc)), ("#000000", vec![("color-unknown", None)]));
+}
+
+/// The points of a node in version 26, changed the way Embird does it (see `plain` in `file.rs`).
+fn new_node(number: u32, kind: u8, flags: u8, points: &[f32]) -> Vec<u8> {
+    let mut b = vec![kind, flags, 0];
+    for (i, v) in points.iter().enumerate() {
+        for (k, byte) in (v * 10.0).to_le_bytes().into_iter().enumerate() {
+            let place = number + 4 * (i as u32 % 2) + k as u32 + 1;
+            let (low, high) = ((place % 256) as u8, (place / 256) as u8);
+            b.push(byte.wrapping_add(low ^ high) ^ 0u8.wrapping_sub(low.wrapping_add(high)));
+        }
+    }
+    b
+}
+
+type NewNode = (u8, u8, Vec<f32>);
+
+/// kind, the same again, flags, settings, color, nodes
+type New = (u8, u8, u8, Vec<u8>, [u8; 3], Vec<NewNode>);
+
+fn new_design(objects: &[New]) -> Vec<u8> {
+    let nodes: usize = objects.iter().map(|o| o.5.len()).sum();
+    let mut b = design("26.0", &[]);
+    for (i, v) in [nodes, objects.len(), 7].iter().enumerate() {
+        b[0x147 + 4 * i..0x14b + 4 * i].copy_from_slice(&(*v as u32).to_le_bytes());
+    }
+    let mut end = 0;
+    for (kind, again, flags, settings, rgb, nodes) in objects {
+        end += nodes.len() as u32;
+        b.extend([1u32, 7].iter().flat_map(|v| v.to_le_bytes()));
+        b.extend([1, *kind, 0, 1]);
+        b.extend(end.to_le_bytes());
+        b.extend([0, *again, 0, rgb[0], rgb[1], rgb[2], 0xff]);
+        b.resize(b.len() + 159, 0);
+        b.push(*flags);
+        b.extend(settings);
+    }
+    for (i, (kind, flags, points)) in objects.iter().flat_map(|o| &o.5).enumerate() {
+        b.extend(new_node(i as u32, *kind, *flags, points));
+    }
+    b.resize(b.len() + 7 * 9, 0);
+    b.extend(b"and more");
+    b
+}
+
+/// A closed square; `last` is the type of its last node.
+fn new_square(from: f32, to: f32, kind: u8, last: u8) -> Vec<NewNode> {
+    vec![
+        (kind, 0, vec![from, from, to, from]),
+        (kind, 4, vec![to, to]),
+        (kind, 4, vec![from, to]),
+        (last, 4, vec![from, from]),
+    ]
+}
+
+const BLUE: [u8; 3] = [0, 0, 255];
+const GRAY: [u8; 3] = [0x77; 3];
+
+#[test]
+fn a_current_file() {
+    let column = vec![(7, 1, vec![0.0, 0.0, 10.0, 0.0, 5.0, 2.5, 0.0, 4.0, 10.0, 4.0]), (8, 0x0c, vec![20.0, 0.0, 20.0, 5.0])];
+    let doc = read(&new_design(&[
+        (6, 9, 2, fill_settings(5, 30, [80, -20]), BLUE, new_square(10.0, 30.0, 0x23, 0x24)),
+        (6, 10, 3, vec![], BLUE, new_square(15.0, 20.0, 0x27, 0x27)),
+        (6, 10, 3, vec![], BLUE, new_square(22.0, 25.0, 0x27, 0x27)),
+        (1, 6, 3, vec![], GRAY, column),
+        (5, 11, 1, vec![], GRAY, vec![(0x21, 0, vec![1.5, 1.5, 5.0, 1.5])]),
+    ]))
+    .unwrap();
+    assert_eq!((doc.source.format_version.as_deref(), codes(&doc)), (Some("26.0"), vec![("fill-pattern", None)]));
+    // the same color number, two colors
+    let threads: Vec<_> = doc.palette.iter().map(|t| (t.id.as_str(), t.hex.as_str())).collect();
+    assert_eq!(threads, [("t1-0000ff", "#0000ff"), ("t1-777777", "#777777")]);
+    let [fill, satin, run] = doc.objects.as_deref().unwrap() else { panic!() };
+    let [area] = fill.areas.as_slice() else { panic!() };
+    assert_eq!(area.outline, "M 10,10 L 30,10 L 30,30 L 10,30 L 10,10 Z");
+    assert_eq!(area.holes, ["M 15,15 L 20,15 L 20,20 L 15,20 L 15,15 Z", "M 22,22 L 25,22 L 25,25 L 22,25 L 22,22 Z"]);
+    assert_eq!(fill.stitch.as_ref().unwrap().angle_deg, Some(30.0));
+    assert_eq!((satin.kind, satin.rails.as_ref().unwrap()[1].as_str()), (ObjectKind::Satin, "M 0,4 L 10,4 L 20,5"));
+    assert_eq!((satin.thread.as_deref(), run.path.as_deref()), (Some("t1-777777"), Some("M 1.5,1.5 L 5,1.5")));
+}
+
+#[test]
+fn fills_that_are_sewn_as_satin() {
+    let more = |satin| [&[0x64, 0, 1, 1, 1, 0, satin][..], &[0; 13]].concat();
+    let fill = |flags, settings| (6, 9, flags, settings, BLUE, new_square(1.0, 9.0, 0x23, 0x24));
+    let file = new_design(&[fill(1, more(1)), fill(1, more(0)), fill(0, [fill_settings(0, 0, [50, -50]), more(1)].concat()), fill(3, vec![])]);
+    let satin = |file: &[u8]| codes(&read(file).unwrap()).iter().find(|c| c.0 == "fill-sewn-as-satin").map(|c| c.1);
+    assert_eq!(satin(&file), Some(Some(2)));
+    // the last one uses the design's defaults
+    let mut file = file;
+    file[0x640 + 6] = 1;
+    assert_eq!(satin(&file), Some(Some(3)));
+}
+
+#[test]
+fn a_long_current_file() {
+    // far enough for the counting to go past 255 and 511
+    let line: Vec<_> = (0..700).map(|i| (0x20, 0, [i, 1, i + 1, 1].map(|v| v as f32 / 4.0).to_vec())).collect();
+    let o = objects(&new_design(&[(4, 8, 7, vec![], GRAY, line)]));
+    let path: Vec<f64> = o[0].path.as_ref().unwrap().split([' ', ',']).filter_map(|v| v.parse().ok()).collect();
+    let right: Vec<f64> = (0..=700).flat_map(|i| [f64::from(i) / 4.0, 0.25]).collect();
+    assert_eq!((o.len(), path), (1, right));
+}
+
+#[test]
+fn an_opening_needs_a_fill() {
+    let doc = read(&new_design(&[
+        (6, 10, 3, vec![], BLUE, new_square(1.0, 2.0, 0x27, 0x27)),
+        (5, 11, 1, vec![], GRAY, vec![(0x21, 0, vec![1.0, 1.0, 5.0, 1.0])]),
+    ]))
+    .unwrap();
+    assert_eq!((doc.objects.as_ref().unwrap().len(), codes(&doc)), (1, vec![("opening-without-fill", Some(1))]));
+}
+
+#[test]
+fn what_is_not_known_is_refused() {
+    let e = read(&design("6.0", &[filled(square(0.0))])).unwrap_err();
+    assert!(e.contains("version 6.0 can't be read"), "{e}");
+    // points that were changed in some other way end up far away
+    let mut odd = new_design(&[(5, 11, 1, vec![], GRAY, vec![(0x21, 0, vec![1.0, 1.0, 5.0, 1.0])])]);
+    let high = odd.len() - b"and more".len() - 7 * 9 - 16 + 3;
+    odd[high] ^= 0x20;
+    let e = read(&odd).unwrap_err();
+    assert!(e.contains("don't make sense"), "{e}");
+}
+
+#[test]
+fn broken_and_strange_files() {
+    let good = design("2.0", &[filled_its_own_way(square_with_a_hole()), satin(0)]);
+    let more = [good.clone(), vec![0]].concat();
+    let unknown = design("4.0", &[satin(0)]);
+    for bad in [&b""[..], b"hello", &more, &unknown] {
+        assert!(read(bad).is_err());
+    }
+    let opening = (6, 10, 3, vec![], BLUE, new_square(15.0, 20.0, 0x27, 0x27));
+    let new = new_design(&[(6, 9, 2, fill_settings(5, 30, [80, -20]), BLUE, new_square(10.0, 30.0, 0x23, 0x24)), opening]);
+    let needed = new.len() - b"and more".len();
+    for good in [&good[..], &new[..needed]] {
+        assert!(read(good).is_ok());
+        for cut in 0..good.len() {
+            assert!(read(&good[..cut]).is_err(), "cut at {cut}");
+        }
+        // whatever is in a file, it may be refused but never crash the reader
+        for at in 0..good.len() {
+            for value in [0, 1, 0x7f, 0xff] {
+                let mut odd = good.to_vec();
+                odd[at] = value;
+                let _ = file::parse(&odd).map(|d| intent::document(&d));
+            }
+        }
+    }
+}

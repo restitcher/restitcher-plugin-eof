@@ -1,0 +1,51 @@
+# restitcher-plugin-eof
+
+Opens Embird Studio designs (`.eof`) in [Restitcher](https://github.com/restitcher/restitcher), which can then save them for other embroidery programs.
+
+> **No affiliation.** This is an independent project. It is not affiliated with, endorsed by or supported by the makers of Embird, or any other
+> company. Names and trademarks belong to their owners and are only used to say which files are meant.
+
+For your own designs and for designs you may edit.
+
+## Install
+
+Put the program `restitcher-plugin-eof` (Windows: `restitcher-plugin-eof.exe`) next to `restitcher`. `restitcher plugins` should then list it.
+
+```
+restitcher convert design.eof design.svg
+```
+
+There are no ready-made downloads yet. To build it, put the Restitcher sources next to this folder, in a folder called `restitcher`, and run
+`cargo build --release`. The program is then in `target/release`.
+
+## Which files
+
+| Version of the file | |
+| --- | --- |
+| 2 and 3 | yes |
+| 6 | no, its shapes are stored in a way that isn't known |
+| 26 (current) | yes, but only two sample files were available, so expect surprises |
+
+The first line of the file says which version it is. If you have a current Embird, open an older design there and save it again.
+
+## What comes over
+
+- **Fills, columns, outlines, connections and manual stitches** as shapes you can edit and resize, in the order they are sewn, with their colors.
+- **Settings:** density, the angle of a fill, and the stitch length of a connection if the design sets it.
+
+What doesn't, and Restitcher tells you:
+
+- Embird's fill patterns and underlay
+- Fills that Embird sews as satin along their shape become plain fills. They look the same from a distance but take more thread.
+- The style of an outline: it becomes a running line
+
+It only reads; it can't save `.eof` files. How the files are put together is in [`src/file.rs`](src/file.rs). It was worked out from sample files and
+Embird's public manual; no part of the program is used. The samples are not in this repository: the files for the tests are built in code.
+
+## Tests
+
+`cargo test`. After a change, also sew a design in the program you convert to and compare it with the original: stitch count, thread length and covered area.
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), as you like.
