@@ -9,14 +9,16 @@ For your own designs and for designs you may edit.
 
 ## Install
 
-Put the program `restitcher-plugin-eof` (Windows: `restitcher-plugin-eof.exe`) next to `restitcher`. `restitcher plugins` should then list it.
+1. Download the file for your system from the [releases](https://github.com/restitcher/restitcher-plugin-eof/releases): `windows-x64.exe`, `macos`, `linux-x64`
+   or `linux-arm64`. If yours isn't there, build it (below).
+2. Drop it on the Restitcher window and choose "Add it".
 
-```
-restitcher convert design.eof design.svg
-```
+Without the app: `restitcher add-plugin FILE`, then `restitcher convert design.eof design.svg`.
 
-There are no ready-made downloads yet. To build it, put the Restitcher sources next to this folder, in a folder called `restitcher`, and run
-`cargo build --release`. The program is then in `target/release`.
+The downloads are not signed. `SHA256SUMS.txt` on the release page shows whether one arrived intact.
+
+**To build it,** put the Restitcher sources next to this folder, in a folder called `restitcher`, and run `cargo build --release`. The program is then in
+`target/release`.
 
 ## Which files
 
