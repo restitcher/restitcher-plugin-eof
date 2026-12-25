@@ -89,6 +89,8 @@ impl Kind {
     }
 }
 
+/// Pull compensation in 0.1 mm if an object doesn't have its own; the same in every file seen.
+const USUAL_PULL: u8 = 1;
 const LAST_OF_EDGE: u8 = 0x24;
 const MANUAL: u8 = 0x2c;
 
@@ -117,8 +119,10 @@ pub struct Object {
     pub group: u8,
     /// Its first block of settings; `None` if it uses the design's defaults.
     pub settings: Option<Vec<u8>>,
-    /// A fill that Embird sews as satin, following its shape. Only known for version 26.
+    /// A fill that Embird sews as satin, following its shape ("auto column").
     pub as_satin: bool,
+    /// Pull compensation in 0.1 mm, on each side.
+    pub pull: u8,
     /// An automatic column: Embird finds the directions of the stitches by itself.
     pub automatic: bool,
     /// Its finished stitches; only for satins.
@@ -307,9 +311,14 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
                 }
             }
         }
-        // seen in 14 fills from Embird: 1 in the 12 that were sewn as satin, 0 in the other two
-        let as_satin = major == 26 && kind == Kind::Fill && more.or(fill.map(|k| &data[k + 37..k + 57])).is_some_and(|b| b[6] == 1);
-        heads.push((color, rgb, kind, group, settings, (as_satin, again == 6, major == 26 && kind == Kind::Column, sewn), end - last));
+        let more = more.or(fill.filter(|_| kind == Kind::Fill).map(|k| &data[k + 37..k + 57]));
+        let as_satin = kind == Kind::Fill && more.is_some_and(|b| b[6] == 1);
+        let pull = match kind {
+            Kind::Fill => more.map_or(USUAL_PULL, |b| b[2]),
+            Kind::Column => more.map_or(USUAL_PULL, |b| b[1]),
+            _ => 0,
+        };
+        heads.push((color, rgb, kind, group, settings, (as_satin, pull, again == 6, major == 26 && kind == Kind::Column, sewn), end - last));
         last = end;
     }
     if last != nodes {
@@ -321,7 +330,7 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
     let mut lost_openings = 0;
     let mut number = 0;
     let mut here = None; // a line can go on from the object before it
-    for (color, rgb, kind, group, settings, (as_satin, automatic, column, range), count) in heads {
+    for (color, rgb, kind, group, settings, (as_satin, pull, automatic, column, range), count) in heads {
         let (mut sides, mut edges, mut line) = (vec![], vec![], vec![]);
         for _ in 0..count {
             let (node, flags) = (d.byte()?, d.byte()?);
@@ -365,7 +374,7 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
             }
             _ => Shape::Line(line),
         };
-        objects.push(Object { color, rgb, kind, group, settings, as_satin, automatic, sewn: vec![], shape });
+        objects.push(Object { color, rgb, kind, group, settings, as_satin, pull, automatic, sewn: vec![], shape });
         ranges.push(if as_satin || column { range } else { 0..0 });
     }
     if major == 26 {

@@ -16,11 +16,12 @@ fn node(kind: u8, flags: u8, points: &[f64]) -> Vec<u8> {
     [kind, flags].into_iter().chain(units).collect()
 }
 
-/// Density 4.0, a pattern, an angle, and the angles of two underlays.
+/// Density 4.0, a pattern, an angle, and an underlay: an edge and rows in two directions, 5 mm apart.
 fn fill_settings(pattern: i16, angle: i16, under: [i16; 2]) -> Vec<u8> {
     let mut b = 4f32.to_le_bytes().to_vec();
     b.extend([0, 0, 0, 0, 1, 1, 1, 1]);
     b.extend([pattern, angle, under[0], under[1]].iter().flat_map(|v| v.to_le_bytes()));
+    b.extend([0, 0, 0, 0, 50, 0, 50]);
     b.resize(37, 0);
     b
 }
@@ -82,7 +83,8 @@ fn square(by: f64) -> Vec<Vec<u8>> {
     ]
 }
 fn square_with_a_hole() -> Vec<Vec<u8>> {
-    let hole = [node(0x23, 0, &[15.0, 15.0, 20.0, 15.0]), node(0x23, 4, &[20.0, 20.0]), node(0x24, 4, &[15.0, 15.0])];
+    // the other way round than the square
+    let hole = [node(0x23, 0, &[15.0, 15.0, 20.0, 20.0]), node(0x23, 4, &[20.0, 15.0]), node(0x24, 4, &[15.0, 15.0])];
     [square(0.0), hole.to_vec()].concat()
 }
 fn column() -> Vec<Vec<u8>> {
@@ -122,12 +124,27 @@ fn a_fill_with_a_hole() {
         let [o] = doc.objects.as_deref().unwrap() else { panic!() };
         let [area] = o.areas.as_slice() else { panic!() };
         assert_eq!(area.outline, "M 10,10 L 30,10 L 30,30 L 10,30 L 10,10 Z");
-        assert_eq!(area.holes, ["M 15,15 L 20,15 L 20,20 L 15,15 Z"]);
+        assert_eq!(area.holes, ["M 15,15 L 20,20 L 20,15 L 15,15 Z"]);
         let stitch = o.stitch.as_ref().unwrap();
         assert_eq!((&stitch.spacing_mm, stitch.angle_deg), (&Some(Size::Fixed(0.2)), Some(30.0)));
-        assert_eq!(o.guessed, ["stitch.length_mm", "underlay"]);
-        assert_eq!(serde_json::to_value(&o.ext["eof"]).unwrap(), serde_json::json!({"group": 0, "pattern": 5, "underlay_angles_deg": [80, -20]}));
+        assert_eq!(o.guessed, ["stitch.length_mm"]);
+        assert_eq!(serde_json::to_value(&o.ext["eof"]).unwrap(), serde_json::json!({"group": 0, "pattern": 5}));
+        let rows = |angle| Underlay { kind: UnderlayKind::Rows, angle_deg: Some(angle), spacing_mm: Some(Size::Fixed(5.0)), ..Default::default() };
+        let edge = Underlay { kind: UnderlayKind::Edge, ..Default::default() };
+        assert_eq!(o.underlay, Some(Underlays::List(vec![edge, rows(80.0), rows(-20.0)])));
     }
+}
+
+#[test]
+fn an_edge_inside_that_runs_the_same_way_is_no_hole() {
+    let inner = [node(0x23, 0, &[15.0, 15.0, 20.0, 15.0]), node(0x23, 4, &[20.0, 20.0]), node(0x24, 4, &[15.0, 15.0])];
+    let o = objects(&design("2.0", &[filled([square(0.0), inner.to_vec()].concat())]));
+    assert_eq!((o[0].areas.len(), o[0].areas[0].holes.len()), (1, 0));
+    // which one comes first doesn't matter
+    let mut nodes = square_with_a_hole();
+    nodes.rotate_left(4);
+    let o = objects(&design("2.0", &[filled(nodes)]));
+    assert_eq!((o[0].areas.len(), o[0].areas[0].holes.len()), (1, 1));
 }
 
 #[test]
@@ -141,7 +158,7 @@ fn defaults_of_the_design() {
     let o = &objects(&file)[0];
     let stitch = o.stitch.as_ref().unwrap();
     assert_eq!((&stitch.spacing_mm, stitch.angle_deg), (&Some(Size::Fixed(0.2)), Some(0.0)));
-    assert_eq!(o.guessed, ["stitch.length_mm", "underlay"]);
+    assert_eq!(o.guessed, ["stitch.length_mm"]);
 
     // without them, the values are ours and marked so
     let mut file = file;
@@ -472,7 +489,8 @@ fn a_fill_with_a_hole_is_written() {
     let (back, warnings) = there_and_back(&drawn(vec![thing(ObjectKind::Fill, Object { areas: vec![area], stitch, ..Default::default() })]), [-10.0; 2]);
     let o = &back.objects.unwrap()[0];
     assert_eq!(o.areas[0].outline, "M -10,-10 L 10,-10 L 10,10 L -10,10 L -10,-10 Z");
-    assert_eq!(o.areas[0].holes, ["M -5,-5 L 0,-5 L 0,0 L -5,-5 Z"]);
+    // drawn in the same direction as the outline; Embird only leaves it out the other way round
+    assert_eq!(o.areas[0].holes, ["M -5,-5 L 0,0 L 0,-5 L -5,-5 Z"]);
     let s = o.stitch.as_ref().unwrap();
     // rows run both ways: 120 degrees is -60
     assert_eq!((&s.spacing_mm, s.angle_deg), (&Some(Size::Fixed(0.25)), Some(-60.0)));
@@ -484,8 +502,8 @@ fn an_area_in_a_hole_is_not_another_hole() {
     let square = |r: f64| format!("M -{r},-{r} L {r},-{r} L {r},{r} L -{r},{r} Z");
     let areas = vec![Area { outline: square(20.0), holes: vec![square(10.0)] }, Area { outline: square(5.0), holes: vec![] }];
     let (back, _) = there_and_back(&drawn(vec![thing(ObjectKind::Fill, Object { areas, ..Default::default() })]), [-20.0; 2]);
-    let found: Vec<_> = back.objects.unwrap().iter().map(|o| (o.areas.len(), o.areas[0].holes.len())).collect();
-    assert_eq!(found, [(1, 1), (1, 0)]);
+    let all = back.objects.unwrap();
+    assert_eq!(all[0].areas.iter().map(|a| a.holes.len()).collect::<Vec<_>>(), [1, 0]);
 }
 
 #[test]
@@ -500,10 +518,35 @@ fn a_satin_keeps_its_sides_and_its_thread() {
     let rails = all[0].rails.as_ref().unwrap();
     assert_eq!(*rails, ["M 0,0 L 10,0 L 30,0", "M 0,4 L 10,4 L 30,8"]);
     let how = |o: &Object| o.stitch.as_ref().map(|s| (s.spacing_mm.clone(), s.pattern.clone())).unwrap();
-    // one line across instead of two, so half as far apart
-    assert_eq!(how(&all[0]), (Some(Size::Fixed(0.2)), Some("parallel".into())));
-    assert_eq!(how(&all[1]), (Some(Size::Fixed(0.4)), Some("parallel".into())));
-    assert_eq!((said(&warnings), warnings[0].count), (vec!["zigzag-became-parallel"], Some(1)));
+    assert_eq!(how(&all[0]), (Some(Size::Fixed(0.4)), None));
+    // two lines across instead of one, so twice as far apart
+    assert_eq!(how(&all[1]), (Some(Size::Fixed(0.8)), None));
+    assert_eq!((said(&warnings), warnings[0].count), (vec!["parallel-became-zigzag"], Some(1)));
+}
+
+#[test]
+fn underlay_and_pull_compensation_are_kept() {
+    let layer = |kind, spacing: Option<f64>, repeats, angle_deg| Underlay { kind, spacing_mm: spacing.map(Size::Fixed), repeats, angle_deg, ..Default::default() };
+    let rails = || Some(["M 0,0 L 30,0".to_string(), "M 0,4 L 30,4".to_string()]);
+    let satin = |pull, layers| {
+        let stitch = Some(Stitch { pull_mm: Some(pull), ..spaced(0.4).unwrap() });
+        thing(ObjectKind::Satin, Object { rails: rails(), stitch, underlay: Some(Underlays::List(layers)), ..Default::default() })
+    };
+    use UnderlayKind::*;
+    let layers = vec![layer(Center, None, None, None), layer(Zigzag, Some(3.0), Some(2), None)];
+    let area = Area { outline: "M 0,10 L 30,10 L 30,30 L 0,30 Z".into(), holes: vec![] };
+    let rows = vec![layer(Edge, None, None, None), layer(Rows, Some(2.5), None, Some(45.0))];
+    let stitch = Some(Stitch { pull_mm: Some([0.3; 2]), ..spaced(0.4).unwrap() });
+    let fill = thing(ObjectKind::Fill, Object { areas: vec![area], stitch, underlay: Some(Underlays::List(rows.clone())), ..Default::default() });
+    let (back, warnings) = there_and_back(&drawn(vec![satin([0.2; 2], layers.clone()), satin([0.0; 2], vec![]), satin([0.5, 0.0], vec![]), fill]), [0.0, -0.5]);
+    assert_eq!(said(&warnings), ["sides-moved"]);
+    let all = back.objects.unwrap();
+    let pull: Vec<_> = all.iter().map(|o| o.stitch.as_ref().unwrap().pull_mm).collect();
+    assert_eq!(pull, [Some([0.2; 2]), None, None, Some([0.3; 2])]);
+    let under: Vec<_> = all.iter().map(|o| o.underlay.clone().unwrap()).collect();
+    assert_eq!(under, [layers, vec![], vec![], rows].map(Underlays::List));
+    // on one side only: that is a part of the shape now
+    assert_eq!((all[0].rails.clone(), all[2].rails.as_ref().unwrap()[0].as_str()), (rails(), "M 0,-0.5 L 30,-0.5"));
 }
 
 #[test]
@@ -516,11 +559,11 @@ fn every_way_to_draw_a_satin_becomes_a_column() {
         let (back, _) = there_and_back(&drawn(vec![o]), [0.0; 2]);
         assert_eq!(back.objects.unwrap()[0].kind, ObjectKind::Satin);
     }
-    // a cross has no two sides
+    // a cross has no two sides; Embird finds columns in it
     let cross = "M 10,0 L 20,0 L 20,10 L 30,10 L 30,20 L 20,20 L 20,30 L 10,30 L 10,20 L 0,20 L 0,10 L 10,10 Z";
     let cross = thing(ObjectKind::Satin, Object { outline: Some(Area { outline: cross.into(), holes: vec![] }), ..Default::default() });
     let (back, warnings) = there_and_back(&drawn(vec![cross]), [0.0; 2]);
-    assert_eq!((back.objects.unwrap()[0].kind, said(&warnings)), (ObjectKind::Fill, vec!["satin-became-fill"]));
+    assert_eq!((back.objects.unwrap()[0].kind, said(&warnings)), (ObjectKind::Satin, vec!["satin-directions"]));
 }
 
 #[test]
@@ -564,6 +607,6 @@ fn what_does_not_fit_is_said_or_refused() {
     assert!(crate::write::write(&drawn(vec![])).unwrap_err().contains("nothing"));
     let full = Object { after: Some(After::Trim), entry: Some([0.0; 2]), group: Some("g".into()), underlay: Some(Underlays::List(vec![])), ..run(10.0) };
     let (_, warnings) = crate::write::write(&drawn(vec![full.clone(), full])).unwrap();
-    assert_eq!(said(&warnings), ["connection-left-out", "ends-left-out", "groups-left-out", "underlay-changed"]);
+    assert_eq!(said(&warnings), ["connection-left-out", "ends-left-out", "groups-left-out"]);
     assert!(warnings.iter().all(|w| w.count == Some(2)));
 }

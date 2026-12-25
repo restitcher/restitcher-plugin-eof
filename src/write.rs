@@ -4,8 +4,7 @@
 //! still comes with a library of shapes in it. How the file is put together is in `file.rs`; `head` below has the rest of the numbers. What they
 //! mean isn't known for all of them: those are Embird's usual settings, the same in every file seen.
 //!
-//! Embird sews a column with its usual pattern as parallel lines, one across every `density` × 0.1 mm. A zigzag has two across for every
-//! `spacing_mm`, so it gets half the density number and with it the same amount of thread.
+//! Embird sews a column as a zigzag with `density` × 0.1 mm between two stitches on the same side, and the rows of a fill `density` × 0.05 mm apart.
 
 use embroidery_intent::*;
 use plugin_common::column::{column, moved};
@@ -29,13 +28,18 @@ const CONNECTION: [u8; 2] = [5, 11];
 const FILL: [u8; 2] = [6, 9];
 const MANUAL: [u8; 2] = [7, 7];
 
-/// Density 4.0 and what follows it, for a fill: at 12 the pattern, at 14 the angle, at 16 and 18 the angles of the underlay.
+/// Density 4.0 and what follows it, for a fill: at 12 the pattern, at 14 the angle. The underlay: at 8 whether it has an edge, at 9 and 10 whether
+/// it has rows in the first and the second direction, at 16 and 18 their angles, at 24 and 26 their distance in 0.1 mm.
 const USUAL_FILL: [u8; 37] =
     [0, 0, 128, 64, 0, 0, 0, 0, 1, 1, 1, 1, 5, 0, 0, 0, 50, 0, 206, 255, 25, 4, 12, 30, 50, 6, 50, 0, 50, 50, 14, 1, 0, 0, 0, 60, 0];
+/// At 2 the pull compensation in 0.1 mm, on each side; at 6 whether the shape is sewn as satin ("auto column"), at 7 whether Embird chooses the
+/// underlay for that.
 const REST_OF_FILL: [u8; 20] = [100, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0, 8, 10, 5, 20, 0, 0, 0, 0, 0];
-/// The same for a column; at 27 the pattern.
+/// The same for a column. The underlay: at 5 whether Embird chooses it, at 7, 8 and 9 a center line, an edge and a zigzag, at 19 the distance
+/// between two lines of the zigzag in 0.1 mm. It goes there and back.
 const USUAL_COLUMN: [u8; 34] =
     [0, 0, 128, 64, 1, 1, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0, 25, 10, 17, 20, 5, 40, 2, 1, 0, 1, 0, 5, 0, 1, 0, 30, 30, 8];
+/// At 1 the pull compensation.
 const REST_OF_COLUMN: [u8; 4] = [1, 1, 100, 0];
 const OUTLINE: [u8; 22] = [1, 1, 0, 20, 7, 0, 20, 0, 1, 1, 1, 0, 0, 1, 0, 0, 40, 0, 20, 1, 30, 8];
 /// In the middle the length of a stitch, in 0.1 mm.
@@ -55,6 +59,8 @@ struct Item {
     group: u8,
     /// Its first block of settings, if it isn't the usual one.
     settings: Option<Vec<u8>>,
+    /// The second block, for a fill or a column.
+    more: Option<Vec<u8>>,
     nodes: Vec<Node>,
 }
 
@@ -167,9 +173,14 @@ fn line(kind: u8, all: Vec<Piece>) -> Vec<Node> {
     all.into_iter().enumerate().map(|(i, p)| Node { kind, first: i == 0, pieces: vec![p] }).collect()
 }
 
-/// A closed edge of a fill. The last piece says that it is the last.
-fn edge(d: &str) -> Result<Vec<Node>, String> {
-    let ring = closing(Path { closed: true, ..one(d)? });
+/// A closed edge of a fill. The last piece says that it is the last. Embird only leaves a hole out if it runs the other way round than the outline.
+fn edge(d: &str, hole: bool) -> Result<Vec<Node>, String> {
+    let mut ring = closing(Path { closed: true, ..one(d)? });
+    let points = ring.points();
+    let next = points.iter().cycle().skip(1);
+    if (points.iter().zip(next).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum::<f64>() < 0.0) != hole {
+        ring = Path { closed: true, ..ring.reversed() };
+    }
     let mut nodes = line(0x23, pieces(&ring));
     if let Some(last) = nodes.last_mut() {
         (last.kind, last.first) = (0x24, true);
@@ -239,22 +250,29 @@ fn widened(center: &Path, width: f64) -> [Path; 2] {
     [side(width / 2.0), side(-width / 2.0)]
 }
 
-/// The direction across a shape, in degrees: rows of a satin that became a fill.
-fn across(o: &Object, area: &Area) -> f64 {
-    let turn = |v: Point| (-v[1]).atan2(v[0]).to_degrees();
-    if let Some([a, b]) = o.rungs.first() {
-        return turn([b[0] - a[0], b[1] - a[1]]);
+/// A color for a place in the table that the design doesn't use, so there is something to choose from: grays, then seven tones in six shades.
+fn spare(i: usize) -> [u8; 3] {
+    if i < 7 {
+        return [255 - i as u8 * 40; 3];
     }
-    let p = one(&area.outline).map(|p| p.points()).unwrap_or_default();
-    let n = p.len().max(1) as f64;
-    let mid = [0, 1].map(|i| p.iter().map(|q| q[i]).sum::<f64>() / n);
-    let (mut xx, mut xy, mut yy) = (0.0, 0.0, 0.0);
-    for q in &p {
-        let d = [q[0] - mid[0], q[1] - mid[1]];
-        (xx, xy, yy) = (xx + d[0] * d[0], xy + d[0] * d[1], yy + d[1] * d[1]);
-    }
-    let long = (2.0 * xy).atan2(xx - yy) / 2.0;
-    turn([-long.sin(), long.cos()])
+    let (tone, shade) = (i % 7, (i / 7) as i32);
+    let full = [[230, 30, 40], [240, 130, 20], [250, 210, 30], [60, 170, 60], [30, 170, 190], [40, 80, 200], [150, 50, 170]][tone];
+    // light ones first
+    full.map(|v: i32| if shade < 3 { 255 - (255 - v) * shade / 3 } else { v * (9 - shade) / 6 } as u8)
+}
+
+fn parallel(s: &Stitch) -> bool {
+    s.pattern.as_deref() == Some("parallel")
+}
+
+/// The spacing of a zigzag with as much thread: it has two lines where parallel ones have one.
+fn zigzag(s: &Stitch, spacing: f64) -> f64 {
+    spacing * if parallel(s) { 2.0 } else { 1.0 }
+}
+
+/// In 0.1 mm, as one byte.
+fn tenths(mm: f64, least: f64) -> u8 {
+    (mm * 10.0).round().clamp(least, 255.0) as u8
 }
 
 impl Out {
@@ -305,16 +323,13 @@ impl Out {
         if matches!(o.after, Some(After::Sew | After::Jump | After::Trim)) {
             self.say("connection-left-out", Severity::Lost, "whether the thread is cut after an object; Embird decides that");
         }
-        if matches!(o.underlay, Some(Underlays::List(_))) {
-            self.say("underlay-changed", Severity::Changed, "Embird's usual underlay is used");
-        }
         let knots = s.lock_start.is_some() || s.lock_end.is_some();
         if s.min_length_mm.is_some() || s.push_mm.is_some_and(|v| v != 0.0) || s.short_stitch_inset.is_some() || s.stagger.is_some() || knots {
             self.say("setting-left-out", Severity::Lost, "shortest stitch, short stitches in curves, longer ends, shift of the rows, or the kind of knot");
         }
         let mut item = |kind, settings, nodes: Vec<Node>| {
             if !nodes.is_empty() {
-                self.items.push(Item { kind, color, group, settings, nodes });
+                self.items.push(Item { kind, color, group, settings, more: None, nodes });
             }
         };
         match o.kind {
@@ -338,14 +353,17 @@ impl Out {
                     self.say("bean-became-passes", Severity::Changed, "a bean stitch became passes along the line");
                 }
             }
-            ObjectKind::Fill => self.fill(o, &s, &o.areas, color, group)?,
+            ObjectKind::Fill => {
+                let more = REST_OF_FILL.to_vec();
+                self.fill(o, &s, &o.areas, more, color, group)?
+            }
             ObjectKind::Satin => self.satin(o, &s, color, group)?,
             k => return Err(format!("{}: {k:?} can't be written", o.id)),
         }
         Ok(())
     }
 
-    fn fill(&mut self, o: &Object, s: &Stitch, areas: &[Area], color: u8, group: u8) -> Result<(), String> {
+    fn fill(&mut self, o: &Object, s: &Stitch, areas: &[Area], mut more: Vec<u8>, color: u8, group: u8) -> Result<(), String> {
         let mut block = USUAL_FILL.to_vec();
         if let Some(a) = s.spacing_mm.as_ref().and_then(Size::value) {
             // rows that spread out: as many rows, evenly
@@ -361,8 +379,11 @@ impl Out {
         if s.rows.is_some_and(|r| r != Rows::Straight) {
             self.say("rows-became-straight", Severity::Changed, "rings and rows that bend became straight rows");
         }
-        if [s.pull_mm, s.pull_percent].into_iter().flatten().flatten().any(|v| v != 0.0) {
-            self.say("pull-left-out", Severity::Lost, "pull compensation of a fill");
+        let pull = s.pull_mm.unwrap_or_default();
+        let mean = (pull[0] + pull[1]) / 2.0;
+        more[2] = tenths(mean, 0.0);
+        if (f64::from(more[2]) * 0.1 - pull[0]).abs() > 0.011 || pull[0] != pull[1] || s.pull_percent.is_some_and(|p| p != [0.0; 2]) {
+            self.say("pull-changed", Severity::Changed, "the pull compensation of a fill is the same at both ends, in steps of 0.1 mm");
         }
         if s.length_mm.is_some() && !o.guessed.iter().any(|g| g == "stitch.length_mm") {
             self.say("stitch-length-left-out", Severity::Lost, "how long the stitches of a fill are; Embird's usual pattern decides that");
@@ -378,34 +399,72 @@ impl Out {
             if let Some(v) = own.get("pattern").and_then(number) {
                 block[12..14].copy_from_slice(&v.to_le_bytes());
             }
-            for i in 0..2 {
-                if let Some(v) = own.get("underlay_angles_deg").and_then(|a| a.get(i)).and_then(number) {
-                    block[16 + 2 * i..18 + 2 * i].copy_from_slice(&v.to_le_bytes());
-                }
-            }
         }
-        // An edge inside another one is a hole, so an area in the hole of another has to be an object of its own.
-        let mut around: Vec<Vec<Point>> = vec![];
+        if o.kind == ObjectKind::Fill {
+            self.under_fill(o, angle, &mut block);
+        }
         let mut nodes: Vec<Node> = vec![];
         for a in areas {
-            let outline = edge(&a.outline)?;
-            let corners: Vec<Point> = outline.iter().map(|n| n.pieces[0].from).collect();
-            let Some(first) = corners.first().copied() else { continue };
-            let within = |p: Point, ring: &Vec<Point>| inside(ring, p);
-            if around.iter().any(|r| within(first, r) || corners.len() > 2 && within(r[0], &corners)) {
-                self.items.push(Item { kind: FILL, color, group, settings: Some(block.clone()), nodes: std::mem::take(&mut nodes) });
-                around.clear();
-            }
-            around.push(corners);
-            nodes.extend(outline);
+            nodes.extend(edge(&a.outline, false)?);
             for h in &a.holes {
-                nodes.extend(edge(h)?);
+                nodes.extend(edge(h, true)?);
             }
         }
         if !nodes.is_empty() {
-            self.items.push(Item { kind: FILL, color, group, settings: Some(block), nodes });
+            self.items.push(Item { kind: FILL, color, group, settings: Some(block), more: Some(more), nodes });
         }
         Ok(())
+    }
+
+    /// Embird decides these by itself.
+    fn under(&mut self, u: &Underlay) {
+        if u.inset_mm.is_some() || u.length_mm.is_some() {
+            self.say("underlay-changed", Severity::Changed, "how far the underlay stays from the edge and how long its stitches are; Embird decides that");
+        }
+    }
+
+    fn under_fill(&mut self, o: &Object, angle: f64, block: &mut [u8]) {
+        let Some(Underlays::List(all)) = &o.underlay else { return };
+        block[8..11].fill(0);
+        let mut free = 0;
+        for u in all {
+            self.under(u);
+            match u.kind {
+                UnderlayKind::Edge => block[8] = 1,
+                UnderlayKind::Rows | UnderlayKind::Zigzag if free < 2 => {
+                    // rows run both ways
+                    let turn = 90.0 - (90.0 - u.angle_deg.unwrap_or(angle + 90.0)).rem_euclid(180.0);
+                    block[9 + free] = 1;
+                    block[16 + 2 * free..18 + 2 * free].copy_from_slice(&(turn.round() as i16).to_le_bytes());
+                    if let Some(v) = u.spacing_mm.as_ref().and_then(Size::value) {
+                        block[24 + 2 * free] = tenths(v, 1.0);
+                    }
+                    free += 1;
+                }
+                _ => self.say("underlay-left-out", Severity::Lost, "a part of the underlay that Embird doesn't have"),
+            }
+        }
+    }
+
+    fn under_column(&mut self, o: &Object, block: &mut [u8]) {
+        let Some(Underlays::List(all)) = &o.underlay else { return };
+        block[5] = 0;
+        block[7..10].fill(0);
+        for u in all {
+            self.under(u);
+            match u.kind {
+                UnderlayKind::Center => block[7] = 1,
+                UnderlayKind::Edge => block[8] = 1,
+                UnderlayKind::Zigzag => {
+                    block[9] = 1;
+                    // as many lines across as before; Embird's zigzag always goes there and back
+                    if let Some(v) = u.spacing_mm.as_ref().and_then(Size::value) {
+                        block[19] = tenths(v / f64::from(u.repeats.unwrap_or(1).max(1)), 1.0);
+                    }
+                }
+                UnderlayKind::Rows => self.say("underlay-left-out", Severity::Lost, "a part of the underlay that Embird doesn't have"),
+            }
+        }
     }
 
     fn satin(&mut self, o: &Object, s: &Stitch, color: u8, group: u8) -> Result<(), String> {
@@ -427,18 +486,33 @@ impl Out {
         };
         let Some(mut rails) = rails else {
             let area = o.outline.clone().unwrap_or_default();
-            let half = |v: f64| Size::Fixed(if s.pattern.as_deref() == Some("parallel") { v } else { v / 2.0 });
-            let rows = Stitch {
-                spacing_mm: Some(s.spacing_mm.as_ref().and_then(Size::value).map_or(Size::Fixed(0.2), half)),
-                angle_deg: Some(across(o, &area).round()),
-                ..Default::default()
-            };
-            self.say("satin-became-fill", Severity::Changed, "a satin whose shape isn't one plain column became a fill");
-            return self.fill(o, &rows, &[area], color, group);
+            // twice as many rows in a fill for the same density
+            let half = |v: f64| Size::Fixed(zigzag(s, v) / 2.0);
+            let spacing = s.spacing_mm.as_ref().and_then(Size::value).map(half);
+            let like = Stitch { spacing_mm: spacing, pull_mm: s.pull_mm, pull_percent: s.pull_percent, ..Default::default() };
+            self.say("satin-directions", Severity::Changed, "a satin whose shape isn't one plain column; Embird finds the directions of its stitches by itself");
+            let mut more = REST_OF_FILL.to_vec();
+            more[6] = 1;
+            if let Some(Underlays::List(all)) = &o.underlay {
+                if all.is_empty() {
+                    more[7] = 0;
+                } else {
+                    self.say("underlay-automatic", Severity::Changed, "Embird chooses the underlay of these satins");
+                }
+            }
+            return self.fill(o, &like, &[area], more, color, group);
         };
+        if parallel(s) {
+            self.say("parallel-became-zigzag", Severity::Changed, "parallel lines across a satin became a zigzag; it needs as much thread as before");
+        }
         let (mm, percent) = (s.pull_mm.unwrap_or_default(), s.pull_percent.unwrap_or_default());
         let mut rungs = rungs;
-        if [mm, percent].iter().flatten().any(|v| *v != 0.0) {
+        let mut more = REST_OF_COLUMN.to_vec();
+        more[1] = 0;
+        // Embird's own setting if it can say it, otherwise the shape
+        if percent == [0.0; 2] && mm[0] == mm[1] && (f64::from(tenths(mm[0], 0.0)) * 0.1 - mm[0]).abs() < 0.011 {
+            more[1] = tenths(mm[0], 0.0);
+        } else {
             if let Some(new) = moved(&rails, &rungs, |w| [0, 1].map(|i| mm[i] + w * percent[i] / 100.0)) {
                 (rails, rungs) = new;
                 self.say("sides-moved", Severity::Changed, "the pull compensation of a satin is part of its shape now");
@@ -449,16 +523,14 @@ impl Out {
         let nodes = sides(&a, &b).ok_or_else(|| format!("{}: the sides of a satin don't belong together", o.id))?;
         let mut block = USUAL_COLUMN.to_vec();
         if let Some(v) = s.spacing_mm.as_ref().and_then(Size::value) {
-            let parallel = s.pattern.as_deref() == Some("parallel");
-            self.density(o, &mut block, v * if parallel { 10.0 } else { 5.0 });
-            if !parallel {
-                self.say("zigzag-became-parallel", Severity::Changed, "a satin is sewn with parallel lines, closer together; it needs as much thread as before");
-            }
+            let v = zigzag(s, v);
+            self.density(o, &mut block, v * 10.0);
         }
+        self.under_column(o, &mut block);
         if s.split_mm.is_some() {
             self.say("split-left-out", Severity::Lost, "how long a satin stitch may be; Embird decides that");
         }
-        self.items.push(Item { kind: COLUMN, color, group, settings: Some(block), nodes });
+        self.items.push(Item { kind: COLUMN, color, group, settings: Some(block), more: Some(more), nodes });
         Ok(())
     }
 
@@ -490,9 +562,9 @@ impl Out {
             b.extend(end.to_le_bytes());
             b.push(i.kind[1]);
             // on = the usual settings
-            let blocks = if i.kind == FILL || i.kind == COLUMN { 2 } else { 0 };
-            b.push(u8::from(i.settings.is_none()) | blocks);
-            b.extend(i.settings.iter().flatten());
+            let two = i.kind == FILL || i.kind == COLUMN;
+            b.push(u8::from(i.settings.is_none()) | u8::from(two && i.more.is_none()) << 1);
+            b.extend(i.settings.iter().chain(&i.more).flatten());
         }
         for n in self.items.iter().flat_map(|i| &i.nodes) {
             let bent = n.pieces.iter().enumerate().map(|(k, p)| u8::from(p.half.is_some()) << k).sum::<u8>();
@@ -510,7 +582,7 @@ impl Out {
         let mut b = b" Embird Compact Format v2.0".to_vec();
         b.resize(0x21, b' ');
         for part in 0..3 {
-            b.extend((0..COLORS).map(|i| self.colors.get(i).map_or(0, |c| c.1[part])));
+            b.extend((0..COLORS).map(|i| self.colors.get(i).map_or(spare(i), |c| c.1)[part]));
         }
         b.extend([5, 0]);
         b.extend([40, 0, 1, 0].repeat(5));
