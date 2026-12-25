@@ -74,6 +74,9 @@ For writing, all 56 sample files of version 2, 3 and 26 were written again and r
 before the objects is the same as in Embird's own, byte for byte, except what belongs to the design. That shows the files are complete, not that Embird sews
 them well.
 
+56 designs from another program were also saved as `.eof`, read back and sewn with Ink/Stitch: 43 pass `restitcher compare` against the same designs without
+that detour, and 50 need within 10% as much thread. The rest differ mostly in underlay, thread cuts and stops. Embird took no part in this either.
+
 What is missing: three or more designs saved by a current Embird, best with patterned fills, outlines sewn as satin, and lettering. Files from version 2 and 3
 are only checked for shapes, order and colors.
 
