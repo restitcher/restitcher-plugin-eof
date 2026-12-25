@@ -23,6 +23,8 @@ const LONGEST_NAME: usize = 100;
 const PREVIEW: usize = 32;
 /// How far a curve may be from the drawn one, in mm.
 const CLOSE: f64 = 0.02;
+/// Embird makes no stitches for a line shorter than this, in mm, and complains.
+const SPECK: f64 = 0.1;
 
 const COLUMN: [u8; 2] = [0, 5];
 const LINE: [u8; 2] = [4, 8];
@@ -342,6 +344,11 @@ impl Out {
                 item(MANUAL, None, None, line(0x2c, o.points.windows(2).map(step).collect()));
             }
             ObjectKind::Run => {
+                let all = paths(o.path.as_deref().unwrap_or_default())?;
+                if all.iter().map(|p| length(&p.points())).sum::<f64>() < SPECK {
+                    self.say("speck-left-out", Severity::Lost, "lines too short to sew");
+                    return Ok(());
+                }
                 // Embird has a bean stitch that goes three times
                 let bean = s.bean.unwrap_or(0);
                 let (sample, times) = if bean == 1 { (TRIPLE, 1) } else { (SINGLE, 2 * bean + 1) };
@@ -349,11 +356,11 @@ impl Out {
                 // a connection starts where the object before it ends, whatever is in between, so it is only used for what was one
                 let connection = own.is_some() && o.name.as_deref() == Some("connection");
                 let mut nodes = vec![];
-                for p in paths(o.path.as_deref().unwrap_or_default())? {
+                for p in all {
                     let ring = p.closed;
                     let back = p.reversed();
-                    let all = (0..passes).flat_map(|i| pieces(if i % 2 == 1 && !ring { &back } else { &p })).collect();
-                    nodes.extend(line(if connection { 0x21 } else { 0x20 }, all));
+                    let there = (0..passes).flat_map(|i| pieces(if i % 2 == 1 && !ring { &back } else { &p })).collect();
+                    nodes.extend(line(if connection { 0x21 } else { 0x20 }, there));
                 }
                 let long = s.length_mm.as_ref().and_then(Size::value);
                 if connection {

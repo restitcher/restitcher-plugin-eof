@@ -609,6 +609,8 @@ fn what_does_not_fit_is_said_or_refused() {
     let run = |to: f64| thing(ObjectKind::Run, Object { path: Some(format!("M 0,0 L {to},0")), ..Default::default() });
     assert!(crate::write::write(&drawn(vec![run(600.0)])).unwrap_err().contains("room"));
     assert!(crate::write::write(&drawn(vec![])).unwrap_err().contains("nothing"));
+    let (data, warnings) = crate::write::write(&drawn(vec![run(0.05), run(9.0)])).unwrap();
+    assert_eq!((objects(&data).len(), said(&warnings)), (1, vec!["speck-left-out"]));
     let full = Object { after: Some(After::Trim), entry: Some([0.0; 2]), group: Some("g".into()), underlay: Some(Underlays::List(vec![])), ..run(10.0) };
     let (_, warnings) = crate::write::write(&drawn(vec![full.clone(), full])).unwrap();
     assert_eq!(said(&warnings), ["connection-left-out", "ends-left-out", "groups-left-out"]);
