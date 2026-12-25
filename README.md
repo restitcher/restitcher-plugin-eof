@@ -1,6 +1,6 @@
 # restitcher-plugin-eof
 
-Opens Embird Studio designs (`.eof`) in [Restitcher](https://github.com/restitcher/restitcher), which can then save them for other embroidery programs.
+Moves Embird Studio designs (`.eof`) to other embroidery programs. A plugin for [Restitcher](https://github.com/restitcher/restitcher).
 
 > **No affiliation.** This is an independent project. It is not affiliated with, endorsed by or supported by the makers of Embird, or any other
 > company. Names and trademarks belong to their owners and are only used to say which files are meant.

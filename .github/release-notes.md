@@ -1,4 +1,4 @@
-**A test version.** It opens Embird Studio designs (`.eof`) in [Restitcher](https://github.com/restitcher/restitcher), with shapes you can edit.
+**A test version.** It moves Embird Studio designs (`.eof`) to other embroidery programs, with shapes that stay editable there. A plugin for [Restitcher](https://github.com/restitcher/restitcher).
 
 **Install:** download the file for your system, drop it on the Restitcher window and choose "Add it".
 
