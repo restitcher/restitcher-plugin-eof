@@ -1,8 +1,8 @@
 //! From what is in the file to the embroidery intent format.
 //!
-//! Density 4.0 is 0.2 mm between the rows of a fill (Embird's public manual). A satin has a line across every 0.4 mm. In narrow
-//! ones the lines are parallel, with a small step along the side in between; wide ones go back the same way, so they have twice as many.
-//! Measured in version 26; the older files have no finished stitches to see it from, so they get a zigzag.
+//! Density 4.0 is 0.2 mm between the rows of a fill (Embird's public manual). A satin has a line across every 0.4 mm. With the usual
+//! pattern the lines are parallel, with a small step along the side in between; with others they go back the same way, so there are twice as many.
+//! Measured in version 26; the older files have no finished stitches, so there the pattern decides.
 
 use crate::file::{Design, Kind, Piece, Shape};
 use crate::satin;
@@ -10,6 +10,10 @@ use embroidery_intent::{After, Area, Document, Object, ObjectKind, Point, Severi
 use serde_json::{json, Map, Value};
 
 const DENSITY: f64 = 4.0; // what Embird starts with
+/// Where the settings of a column have its pattern. All 10 columns of version 26 with the usual one are sewn as parallel lines, the 11 with
+/// another one aren't.
+const PATTERN: usize = 27;
+const USUAL_PATTERN: u8 = 5;
 
 pub fn document(design: &Design) -> Document {
     let mut out = Out { design, doc: Document::design("eof"), objects: vec![], found: 0, no_directions: 0 };
@@ -129,7 +133,9 @@ impl Out<'_> {
                     let mut stitch = across(density);
                     let mut measured = false;
                     if o.sewn.is_empty() {
-                        stitch.pattern = None;
+                        if settings.is_some_and(|b| b[PATTERN] != USUAL_PATTERN) {
+                            stitch.pattern = None;
+                        }
                     } else {
                         let [a, b] = sides.each_ref().map(|s| drawn(s));
                         let (lines, crossings) = satin::directions(&o.sewn, [&a, &b]);

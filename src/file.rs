@@ -33,7 +33,7 @@ const UNITS: f64 = 120.0; // per millimetre
 const NEW_UNITS: f64 = 10.0;
 /// Two metres. Points beyond that mean the file was not understood.
 const FARTHEST: f64 = 2000.0;
-const PATTERN_END: &[u8] = b"\x88\x13\x10\x27\x88\x13";
+pub const PATTERN_END: &[u8] = b"\x88\x13\x10\x27\x88\x13";
 const TOO_SHORT: &str = "the file ends too early; is it complete?";
 /// Where the design's defaults can start.
 const DEFAULTS: usize = 0x600;
@@ -235,12 +235,23 @@ fn first_object(data: &[u8]) -> Option<usize> {
     None
 }
 
+/// 0x80 to 0x9f in the character set of Western European Windows; the others are the same as in Unicode.
+const HIGH: [char; 32] = [
+    '€', '\u{fffd}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{fffd}', 'Ž', '\u{fffd}', '\u{fffd}', '‘', '’', '“', '”', '•', '–',
+    '—', '˜', '™', 'š', '›', 'œ', '\u{fffd}', 'ž', 'Ÿ',
+];
+
+/// A letter in that character set, or a question mark.
+pub fn byte(c: char) -> u8 {
+    match (HIGH.iter().position(|h| *h == c && c != '\u{fffd}'), u8::try_from(c)) {
+        (Some(i), _) => 0x80 + i as u8,
+        (None, Ok(b)) if !(0x80..0xa0).contains(&b) && b >= b' ' => b,
+        _ => b'?',
+    }
+}
+
 /// Text from Windows, Western European.
 fn text(bytes: &[u8]) -> String {
-    const HIGH: [char; 32] = [
-        '€', '\u{fffd}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{fffd}', 'Ž', '\u{fffd}', '\u{fffd}', '‘', '’', '“', '”',
-        '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{fffd}', 'ž', 'Ÿ',
-    ];
     bytes.iter().map(|&b| if (0x80..0xa0).contains(&b) { HIGH[usize::from(b) - 0x80] } else { b.into() }).collect()
 }
 
