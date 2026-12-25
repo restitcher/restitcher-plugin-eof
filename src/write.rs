@@ -327,7 +327,7 @@ impl Out {
             self.say("ends-left-out", Severity::Lost, "where an object starts and ends; Embird decides that");
         }
         if matches!(o.after, Some(After::Sew | After::Jump | After::Trim)) {
-            self.say("connection-left-out", Severity::Lost, "whether the thread is cut after an object; Embird decides that");
+            self.say("connection-left-out", Severity::Lost, "whether the thread is cut after an object; Embird cuts it wherever the next one doesn't start at the same place");
         }
         let knots = s.lock_start.is_some() || s.lock_end.is_some();
         if s.min_length_mm.is_some() || s.push_mm.is_some_and(|v| v != 0.0) || s.short_stitch_inset.is_some() || s.stagger.is_some() || knots {

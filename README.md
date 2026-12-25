@@ -33,29 +33,32 @@ The first line of the file says which version it is. If you have a current Embir
 ## What comes over
 
 - **Fills, columns, outlines, connections and manual stitches** as shapes you can edit and resize, in the order they are sewn, with their colors.
-- **Settings:** density, the angle of a fill, and the stitch length of a connection if the design sets it.
+- **Settings:** density, pull compensation, the angle of a fill, and the stitch length of an outline or connection if the design sets it.
 
 What doesn't, and Restitcher tells you:
 
-- Embird's fill patterns and underlay
+- Embird's fill patterns, and how far an underlay stays from the edge
 - The directions of the stitches in automatic columns, and the columns in a fill that is sewn as satin: Embird works those out by itself, so they are taken
   from the finished stitches in the file
-- The style of an outline: it becomes a running line
+- The style of an outline: it becomes a running line, unless it is Embird's single or triple stitch
 
 ## What it writes
 
-> **Not tried in Embird yet.** The files are put together like Embird's own, but nobody has opened one in the program. Save your work, sew a test
-> first, and please [say how it went](https://github.com/restitcher/restitcher-plugin-eof/issues).
+> **Opened in Embird, not sewn on a machine yet.** Embird 2026 (Studio) opens the files and makes stitches from them, see [below](#how-well-it-does).
+> Sew a test first, and please [say how it went](https://github.com/restitcher/restitcher-plugin-eof/issues).
 
-It writes version 2, the oldest one: it only has shapes and settings, no finished stitches, so **Embird has to make the stitches itself**. The current Embird still
-comes with a library of shapes in this version.
+It writes version 2, the oldest one: it only has shapes and settings, no finished stitches, so **Embird makes the stitches itself**. To open a file: in
+Embird Editor, Insert > Studio or Sfumato Design, then select everything and generate the stitches.
 
 - **Fills** with their holes, density and angle; **satins** as columns, with their sides, the directions of the stitches and the density; **lines** as
-  connections, with their stitch length; **manual stitches** point by point.
-- A normal satin goes across twice where Embird's usual column goes once. It gets half the density number, so it needs as much thread as before.
-- Pull compensation of a satin becomes part of its shape. A line that is sewn several times is drawn that often. A stop becomes a change to a second thread of the
-  same color.
-- Left to Embird, and Restitcher says so: underlay, where an object starts and ends, where the thread is cut, how long a stitch in a fill or satin may be.
+  outlines with a single or triple stitch and their stitch length; **manual stitches** point by point.
+- **Underlay:** center, edge and zigzag, with the distance of the zigzag. How far it stays from the edge is up to Embird.
+- **Pull compensation**, in steps of 0.1 mm. If the two sides of a satin differ, it becomes part of the shape.
+- A satin that isn't one plain column, with branches for example, becomes an automatic column: Embird finds the directions of the stitches.
+- A satin of parallel lines becomes a zigzag that needs as much thread. A line that is sewn several times is drawn that often. A stop becomes a change to a
+  second thread of the same color.
+- **Embird cuts the thread more often:** wherever the next object doesn't start exactly where the last one ended. To avoid a cut, draw a connection there.
+- Left to Embird, and Restitcher says so: where an object starts and ends, how long a stitch in a fill or satin may be.
 - Up to 540 x 540 mm and 49 threads.
 
 How the files are put together is in [`src/file.rs`](src/file.rs). It was worked out from sample files and
@@ -71,11 +74,15 @@ were available (December 2026):
 - The other fails in one place: a fill with an Embird pattern has less thread in the middle, because a plain fill is used instead. Restitcher warns about that.
 
 For writing, all 56 sample files of version 2, 3 and 26 were written again and read back: every shape is within 0.012 mm. In files of version 2.0 everything
-before the objects is the same as in Embird's own, byte for byte, except what belongs to the design. That shows the files are complete, not that Embird sews
-them well.
+before the objects is the same as in Embird's own, byte for byte, except what belongs to the design.
+
+**In Embird 2026** we opened a drawing of our own, a satin with branches and six designs from another program (17 to 117 objects). In Embird's own SVG export of the
+drawing and the six designs, the number of objects, their order, their colors and the box around each one are the same as in our files. Embird's stitches add up to 0.92
+to 1.07 times the length of the original stitches. It cuts the thread 14 to 114 times where the originals have 7 to 41 cuts. We haven't exported stitches from Embird, so
+`restitcher compare` hasn't been run on its stitches.
 
 56 designs from another program were also saved as `.eof`, read back and sewn with Ink/Stitch: 43 pass `restitcher compare` against the same designs without
-that detour, and 50 need within 10% as much thread. The rest differ mostly in underlay, thread cuts and stops. Embird took no part in this either.
+that detour, and 55 need within 10% as much thread (2% off on average). The rest differ mostly in thread cuts and stops.
 
 What is missing: three or more designs saved by a current Embird, best with patterned fills, outlines sewn as satin, and lettering. Files from version 2 and 3
 are only checked for shapes, order and colors.
