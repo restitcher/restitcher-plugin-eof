@@ -416,3 +416,154 @@ fn broken_and_strange_files() {
         }
     }
 }
+
+fn thing(kind: ObjectKind, o: Object) -> Object {
+    Object { id: "a".into(), kind, thread: Some("t".into()), ..o }
+}
+fn drawn(objects: Vec<Object>) -> Document {
+    let mut doc = Document::design("test");
+    doc.palette = ["t", "u"].iter().map(|id| Thread { id: id.to_string(), hex: "#123456".into(), ..Default::default() }).collect();
+    doc.objects = Some(objects);
+    doc
+}
+fn spaced(mm: f64) -> Option<Stitch> {
+    Some(Stitch { spacing_mm: Some(Size::Fixed(mm)), ..Default::default() })
+}
+/// Writes it, reads it again, and moves it back from the middle of the page to `corner`.
+fn there_and_back(doc: &Document, corner: Point) -> (Document, Vec<Warning>) {
+    let (data, warnings) = crate::write::write(doc).unwrap();
+    let mut back = read(&data).unwrap();
+    let shape = |o: &mut Object, f: &dyn Fn(Point) -> Point| {
+        let again = |d: &mut String| {
+            *d = d.split(' ').map(|w| match w.split_once(',') {
+                Some((x, y)) => {
+                    let p = f([x.parse().unwrap(), y.parse().unwrap()]);
+                    format!("{},{}", p[0], p[1])
+                }
+                None => w.to_string(),
+            }).collect::<Vec<_>>().join(" ");
+        };
+        o.rails.iter_mut().flatten().chain(&mut o.path).for_each(again);
+        o.areas.iter_mut().flat_map(|a| std::iter::once(&mut a.outline).chain(&mut a.holes)).for_each(again);
+        o.rungs.iter_mut().flatten().chain(&mut o.points).for_each(|p| *p = f(*p));
+    };
+    let low = std::cell::Cell::new([f64::MAX; 2]);
+    let objects = back.objects.as_mut().unwrap();
+    for o in objects.iter_mut() {
+        shape(o, &|p| {
+            low.set([0, 1].map(|i| low.get()[i].min(p[i])));
+            p
+        });
+    }
+    let by = [0, 1].map(|i| corner[i] - low.get()[i]);
+    for o in objects.iter_mut() {
+        shape(o, &|p| [0, 1].map(|i| ((p[i] + by[i]) * 20.0).round() / 20.0 + 0.0));
+    }
+    (back, warnings)
+}
+fn said(w: &[Warning]) -> Vec<&str> {
+    w.iter().map(|w| w.code.as_str()).collect()
+}
+
+#[test]
+fn a_fill_with_a_hole_is_written() {
+    let area = Area { outline: "M -10,-10 L 10,-10 L 10,10 L -10,10 Z".into(), holes: vec!["M -5,-5 L 0,-5 L 0,0 Z".into()] };
+    let stitch = Some(Stitch { angle_deg: Some(120.0), ..spaced(0.25).unwrap() });
+    let (back, warnings) = there_and_back(&drawn(vec![thing(ObjectKind::Fill, Object { areas: vec![area], stitch, ..Default::default() })]), [-10.0; 2]);
+    let o = &back.objects.unwrap()[0];
+    assert_eq!(o.areas[0].outline, "M -10,-10 L 10,-10 L 10,10 L -10,10 L -10,-10 Z");
+    assert_eq!(o.areas[0].holes, ["M -5,-5 L 0,-5 L 0,0 L -5,-5 Z"]);
+    let s = o.stitch.as_ref().unwrap();
+    // rows run both ways: 120 degrees is -60
+    assert_eq!((&s.spacing_mm, s.angle_deg), (&Some(Size::Fixed(0.25)), Some(-60.0)));
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn an_area_in_a_hole_is_not_another_hole() {
+    let square = |r: f64| format!("M -{r},-{r} L {r},-{r} L {r},{r} L -{r},{r} Z");
+    let areas = vec![Area { outline: square(20.0), holes: vec![square(10.0)] }, Area { outline: square(5.0), holes: vec![] }];
+    let (back, _) = there_and_back(&drawn(vec![thing(ObjectKind::Fill, Object { areas, ..Default::default() })]), [-20.0; 2]);
+    let found: Vec<_> = back.objects.unwrap().iter().map(|o| (o.areas.len(), o.areas[0].holes.len())).collect();
+    assert_eq!(found, [(1, 1), (1, 0)]);
+}
+
+#[test]
+fn a_satin_keeps_its_sides_and_its_thread() {
+    let rails = Some(["M 0,0 L 30,0".to_string(), "M 0,4 L 10,4 L 30,8".to_string()]);
+    let satin = |pattern: Option<&str>| {
+        let stitch = Some(Stitch { pattern: pattern.map(Into::into), ..spaced(0.4).unwrap() });
+        thing(ObjectKind::Satin, Object { rails: rails.clone(), rungs: vec![[[10.0, 0.0], [10.0, 4.0]]], stitch, ..Default::default() })
+    };
+    let (back, warnings) = there_and_back(&drawn(vec![satin(None), satin(Some("parallel"))]), [0.0; 2]);
+    let all = back.objects.unwrap();
+    let rails = all[0].rails.as_ref().unwrap();
+    assert_eq!(*rails, ["M 0,0 L 10,0 L 30,0", "M 0,4 L 10,4 L 30,8"]);
+    let how = |o: &Object| o.stitch.as_ref().map(|s| (s.spacing_mm.clone(), s.pattern.clone())).unwrap();
+    // one line across instead of two, so half as far apart
+    assert_eq!(how(&all[0]), (Some(Size::Fixed(0.2)), Some("parallel".into())));
+    assert_eq!(how(&all[1]), (Some(Size::Fixed(0.4)), Some("parallel".into())));
+    assert_eq!((said(&warnings), warnings[0].count), (vec!["zigzag-became-parallel"], Some(1)));
+}
+
+#[test]
+fn every_way_to_draw_a_satin_becomes_a_column() {
+    let line = thing(ObjectKind::Satin, Object { center: Some("M 0,0 L 20,0".into()), width_mm: Some(3.0), ..Default::default() });
+    let bar = Area { outline: "M 0,0 L 20,0 L 20,3 L 0,3 Z".into(), holes: vec![] };
+    let outline = thing(ObjectKind::Satin, Object { outline: Some(bar), ..Default::default() });
+    let ring = thing(ObjectKind::Satin, Object { center: Some("M 0,0 L 20,0 L 20,20 L 0,20 Z".into()), width_mm: Some(2.0), closed: Some(true), ..Default::default() });
+    for o in [line, outline, ring] {
+        let (back, _) = there_and_back(&drawn(vec![o]), [0.0; 2]);
+        assert_eq!(back.objects.unwrap()[0].kind, ObjectKind::Satin);
+    }
+    // a cross has no two sides
+    let cross = "M 10,0 L 20,0 L 20,10 L 30,10 L 30,20 L 20,20 L 20,30 L 10,30 L 10,20 L 0,20 L 0,10 L 10,10 Z";
+    let cross = thing(ObjectKind::Satin, Object { outline: Some(Area { outline: cross.into(), holes: vec![] }), ..Default::default() });
+    let (back, warnings) = there_and_back(&drawn(vec![cross]), [0.0; 2]);
+    assert_eq!((back.objects.unwrap()[0].kind, said(&warnings)), (ObjectKind::Fill, vec!["satin-became-fill"]));
+}
+
+#[test]
+fn curves_stay_within_a_hair() {
+    let d = "M 0,0 C 0,30 40,-30 40,20";
+    let run = thing(ObjectKind::Run, Object { path: Some(d.into()), ..Default::default() });
+    let (data, _) = crate::write::write(&drawn(vec![run])).unwrap();
+    let new = read(&data).unwrap().objects.unwrap()[0].path.clone().unwrap();
+    let one = |d: &str| plugin_common::geometry::parse(d, plugin_common::geometry::Matrix::scale(1.0, 1.0)).unwrap().remove(0);
+    let old: Vec<Point> = (0..=400).map(|i| one(d).at(f64::from(i) / 400.0)).collect();
+    let new: Vec<Point> = one(&new).pieces().iter().flat_map(|p| (0..=50).map(|i| p.at(f64::from(i) / 50.0)).collect::<Vec<_>>()).collect();
+    let long = plugin_common::geometry::length;
+    let by = [0, 1].map(|i| new[0][i] - old[0][i]);
+    assert!((long(&old) - long(&new)).abs() < 0.1, "{} {}", long(&old), long(&new));
+    for p in &old {
+        let q = [p[0] + by[0], p[1] + by[1]];
+        let near = plugin_common::geometry::at(plugin_common::geometry::along(q, &new), &new);
+        assert!(long(&[near, q]) < 0.03, "{q:?} {near:?}");
+    }
+}
+
+#[test]
+fn passes_stops_and_manual_stitches() {
+    let run = Object { path: Some("M 0,0 L 10,0".into()), stitch: Some(Stitch { bean: Some(1), length_mm: Some(Size::Fixed(3.0)), ..Default::default() }), after: Some(After::Stop), ..Default::default() };
+    let manual = Object { points: vec![[0.0, 0.0], [3.0, 1.0], [0.0, 2.0]], ..Default::default() };
+    let (back, warnings) = there_and_back(&drawn(vec![thing(ObjectKind::Run, run), thing(ObjectKind::Manual, manual)]), [0.0; 2]);
+    // the machine stops for a change of color
+    assert_eq!(back.palette.iter().map(|t| t.hex.as_str()).collect::<Vec<_>>(), ["#123456", "#123456"]);
+    let all = back.objects.unwrap();
+    assert_ne!(all[0].thread, all[1].thread);
+    assert_eq!(all[0].path.as_deref(), Some("M 0,0 L 10,0 L 0,0 L 10,0"));
+    assert_eq!(all[0].stitch.as_ref().unwrap().length_mm, Some(Size::Fixed(3.0)));
+    assert_eq!(all[1].points, [[0.0, 0.0], [3.0, 1.0], [0.0, 2.0]]);
+    assert_eq!(said(&warnings), ["bean-became-passes", "stop-became-color"]);
+}
+
+#[test]
+fn what_does_not_fit_is_said_or_refused() {
+    let run = |to: f64| thing(ObjectKind::Run, Object { path: Some(format!("M 0,0 L {to},0")), ..Default::default() });
+    assert!(crate::write::write(&drawn(vec![run(600.0)])).unwrap_err().contains("room"));
+    assert!(crate::write::write(&drawn(vec![])).unwrap_err().contains("nothing"));
+    let full = Object { after: Some(After::Trim), entry: Some([0.0; 2]), group: Some("g".into()), underlay: Some(Underlays::List(vec![])), ..run(10.0) };
+    let (_, warnings) = crate::write::write(&drawn(vec![full.clone(), full])).unwrap();
+    assert_eq!(said(&warnings), ["connection-left-out", "ends-left-out", "groups-left-out", "underlay-changed"]);
+    assert!(warnings.iter().all(|w| w.count == Some(2)));
+}

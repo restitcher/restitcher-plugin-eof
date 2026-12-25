@@ -93,7 +93,8 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Vec<Warning>), String> {
     if out.items.is_empty() {
         return Err("there is nothing in this design that can be sewn".into());
     }
-    let title = doc.title.as_deref().unwrap_or_default();
+    // what Embird itself calls a design without a name
+    let title = doc.title.as_deref().filter(|t| !t.is_empty()).unwrap_or("Design Name");
     let data = out.file(title)?;
     let said = std::mem::take(&mut out.said).into_iter();
     out.warnings.extend(said.map(|(code, (severity, text, n))| Warning { count: Some(n), ..Warning::new(code, severity, None, text) }));
@@ -168,7 +169,7 @@ fn line(kind: u8, all: Vec<Piece>) -> Vec<Node> {
 
 /// A closed edge of a fill. The last piece says that it is the last.
 fn edge(d: &str) -> Result<Vec<Node>, String> {
-    let ring = Path { closed: true, ..one(d)? };
+    let ring = closing(Path { closed: true, ..one(d)? });
     let mut nodes = line(0x23, pieces(&ring));
     if let Some(last) = nodes.last_mut() {
         (last.kind, last.first) = (0x24, true);
@@ -176,9 +177,24 @@ fn edge(d: &str) -> Result<Vec<Node>, String> {
     Ok(nodes)
 }
 
+/// A ring that ends exactly where it starts.
+fn closing(mut p: Path) -> Path {
+    if !p.closed {
+        return p;
+    }
+    let end = p.segs.last().map_or(p.start, Seg::end);
+    if far(end, p.start) > 0.01 {
+        p.segs.push(Seg::Line(p.start));
+    } else if let Some(Seg::Line(e) | Seg::Curve(_, _, e)) = p.segs.last_mut() {
+        *e = p.start;
+    }
+    p
+}
+
 /// Both sides, where a piece of one belongs to a piece of the other.
 fn sides(a: &Path, b: &Path) -> Option<Vec<Node>> {
-    let (p, q) = (a.pieces(), b.pieces());
+    let one = |p: &Path| Path { closed: false, ..p.clone() }.pieces();
+    let (p, q) = (one(a), one(b));
     if p.len() != q.len() || p.is_empty() {
         return None;
     }
@@ -190,6 +206,13 @@ fn sides(a: &Path, b: &Path) -> Option<Vec<Node>> {
         }
     }
     Some(nodes)
+}
+
+/// Do the points of both sides belong together as they are? Then every line across goes from one to the other.
+fn fits(a: &Path, b: &Path, rungs: &[[Point; 2]]) -> bool {
+    let (p, q) = (a.nodes(), b.nodes());
+    let known = |r: &[Point; 2]| p.iter().zip(&q).any(|(x, y)| far(r[0], *x) < 0.01 && far(r[1], *y) < 0.01);
+    a.segs.len() == b.segs.len() && rungs.len() + 2 >= a.segs.len() && rungs.iter().all(known)
 }
 
 /// The two sides of a line with a width.
@@ -407,7 +430,7 @@ impl Out {
             let half = |v: f64| Size::Fixed(if s.pattern.as_deref() == Some("parallel") { v } else { v / 2.0 });
             let rows = Stitch {
                 spacing_mm: Some(s.spacing_mm.as_ref().and_then(Size::value).map_or(Size::Fixed(0.2), half)),
-                angle_deg: Some(across(o, &area)),
+                angle_deg: Some(across(o, &area).round()),
                 ..Default::default()
             };
             self.say("satin-became-fill", Severity::Changed, "a satin whose shape isn't one plain column became a fill");
@@ -421,8 +444,8 @@ impl Out {
                 self.say("sides-moved", Severity::Changed, "the pull compensation of a satin is part of its shape now");
             }
         }
-        let [a, b] = [one(&rails[0])?, one(&rails[1])?].map(|p| Path { closed, ..p });
-        let (a, b) = if o.center.is_some() { (a, b) } else { paired(&a, &b, &rungs, closed) };
+        let [a, b] = [one(&rails[0])?, one(&rails[1])?].map(|p| closing(Path { closed, ..p }));
+        let (a, b) = if o.center.is_some() || fits(&a, &b, &rungs) { (a, b) } else { paired(&a, &b, &rungs, closed) };
         let nodes = sides(&a, &b).ok_or_else(|| format!("{}: the sides of a satin don't belong together", o.id))?;
         let mut block = USUAL_COLUMN.to_vec();
         if let Some(v) = s.spacing_mm.as_ref().and_then(Size::value) {
@@ -499,7 +522,8 @@ impl Out {
         numbers(&[1e11, 1e11, -1e11, -1e11, 0.0, 0.0, 0.0, 0.0, -2e9, -2e9, 1.0, 1.0]);
         let [low, high] = ends;
         numbers(&[low[0], high[0], low[1], high[1], low[0], high[0], low[1], high[1]]);
-        b.extend([1, 1, 0, 0, 0, 0, 0, 1, 0, 2, 0, 1, 0, 5, 0, 3, 0]);
+        let joined = u8::from(self.items.iter().any(|i| i.group > 1));
+        b.extend([1, 1, 0, joined, 0, 0, 0, 1, 0, 2, 0, 1, 0, 5, 0, 3, 0]);
         b.extend(counts.iter().flat_map(|v| v.to_le_bytes()));
         b.extend(0u32.to_le_bytes()); // not sewn yet
         let name: Vec<u8> = title.chars().take(LONGEST_NAME).map(crate::file::byte).collect();
@@ -519,7 +543,6 @@ impl Out {
         b.extend(USUAL_CONNECTION);
         b.extend([50, 5]);
         b.extend([0, 20].repeat(5));
-        b.push(0);
         // ten patterns the user can fill in, all empty
         for (n, size) in [(1, 40u16), (2, 40), (-2, 80), (-1, 80), (0, 80), (1, 80), (2, 80), (3, 80), (4, 80), (5, 80)] {
             let name = format!("User Defined {n}");
