@@ -123,6 +123,8 @@ pub struct Object {
     pub as_satin: bool,
     /// Pull compensation in 0.1 mm, on each side.
     pub pull: u8,
+    /// An outline that is one of Embird's line samples; `None` if it is sewn as satin or a border, or if that isn't known.
+    pub sample: Option<u8>,
     /// An automatic column: Embird finds the directions of the stitches by itself.
     pub automatic: bool,
     /// Its finished stitches; only for satins.
@@ -318,7 +320,10 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
             Kind::Column => more.map_or(USUAL_PULL, |b| b[1]),
             _ => 0,
         };
-        heads.push((color, rgb, kind, group, settings, (as_satin, pull, again == 6, major == 26 && kind == Kind::Column, sewn), end - last));
+        // at 6 and 7 whether it is satin or applique, at 1 the sample
+        let line = kind == Kind::Outline && more.is_some_and(|b| b[6] == 0 && b[7] == 0);
+        let sample = settings.as_ref().filter(|_| line).map(|b| b[1]);
+        heads.push((color, rgb, kind, group, settings, (as_satin, (pull, sample), again == 6, major == 26 && kind == Kind::Column, sewn), end - last));
         last = end;
     }
     if last != nodes {
@@ -330,7 +335,7 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
     let mut lost_openings = 0;
     let mut number = 0;
     let mut here = None; // a line can go on from the object before it
-    for (color, rgb, kind, group, settings, (as_satin, pull, automatic, column, range), count) in heads {
+    for (color, rgb, kind, group, settings, (as_satin, (pull, sample), automatic, column, range), count) in heads {
         let (mut sides, mut edges, mut line) = (vec![], vec![], vec![]);
         for _ in 0..count {
             let (node, flags) = (d.byte()?, d.byte()?);
@@ -374,7 +379,7 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
             }
             _ => Shape::Line(line),
         };
-        objects.push(Object { color, rgb, kind, group, settings, as_satin, pull, automatic, sewn: vec![], shape });
+        objects.push(Object { color, rgb, kind, group, settings, as_satin, pull, sample, automatic, sewn: vec![], shape });
         ranges.push(if as_satin || column { range } else { 0..0 });
     }
     if major == 26 {

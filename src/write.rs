@@ -6,6 +6,7 @@
 //!
 //! Embird sews a column as a zigzag with `density` × 0.1 mm between two stitches on the same side, and the rows of a fill `density` × 0.05 mm apart.
 
+use crate::intent::{SINGLE, TRIPLE};
 use embroidery_intent::*;
 use plugin_common::column::{column, moved};
 use plugin_common::geometry::{inside, length, parse, Matrix, Path, Seg};
@@ -24,6 +25,7 @@ const PREVIEW: usize = 32;
 const CLOSE: f64 = 0.02;
 
 const COLUMN: [u8; 2] = [0, 5];
+const LINE: [u8; 2] = [4, 8];
 const CONNECTION: [u8; 2] = [5, 11];
 const FILL: [u8; 2] = [6, 9];
 const MANUAL: [u8; 2] = [7, 7];
@@ -41,7 +43,9 @@ const USUAL_COLUMN: [u8; 34] =
     [0, 0, 128, 64, 1, 1, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0, 25, 10, 17, 20, 5, 40, 2, 1, 0, 1, 0, 5, 0, 1, 0, 30, 30, 8];
 /// At 1 the pull compensation.
 const REST_OF_COLUMN: [u8; 4] = [1, 1, 100, 0];
-const OUTLINE: [u8; 22] = [1, 1, 0, 20, 7, 0, 20, 0, 1, 1, 1, 0, 0, 1, 0, 0, 40, 0, 20, 1, 30, 8];
+/// A line: at 1 the sample, at 3 its longest stitch in 0.1 mm.
+const USUAL_LINE: [u8; 8] = [1, 1, 0, 20, 7, 0, 20, 0];
+const REST_OF_LINE: [u8; 14] = [1, 1, 1, 0, 0, 1, 0, 0, 40, 0, 20, 1, 30, 8];
 /// In the middle the length of a stitch, in 0.1 mm.
 const USUAL_CONNECTION: [u8; 3] = [1, 17, 5];
 
@@ -327,29 +331,43 @@ impl Out {
         if s.min_length_mm.is_some() || s.push_mm.is_some_and(|v| v != 0.0) || s.short_stitch_inset.is_some() || s.stagger.is_some() || knots {
             self.say("setting-left-out", Severity::Lost, "shortest stitch, short stitches in curves, longer ends, shift of the rows, or the kind of knot");
         }
-        let mut item = |kind, settings, nodes: Vec<Node>| {
+        let mut item = |kind, settings, more, nodes: Vec<Node>| {
             if !nodes.is_empty() {
-                self.items.push(Item { kind, color, group, settings, more: None, nodes });
+                self.items.push(Item { kind, color, group, settings, more, nodes });
             }
         };
         match o.kind {
             ObjectKind::Manual => {
                 let step = |w: &[Point]| Piece { from: w[0], to: w[1], half: None };
-                item(MANUAL, None, line(0x2c, o.points.windows(2).map(step).collect()));
+                item(MANUAL, None, None, line(0x2c, o.points.windows(2).map(step).collect()));
             }
             ObjectKind::Run => {
-                let passes = s.repeats.unwrap_or(1).max(1).saturating_mul(2 * s.bean.unwrap_or(0) + 1).min(99);
+                // Embird has a bean stitch that goes three times
+                let bean = s.bean.unwrap_or(0);
+                let (sample, times) = if bean == 1 { (TRIPLE, 1) } else { (SINGLE, 2 * bean + 1) };
+                let passes = s.repeats.unwrap_or(1).max(1).saturating_mul(times).min(99);
+                // a connection starts where the object before it ends, whatever is in between, so it is only used for what was one
+                let connection = own.is_some() && o.name.as_deref() == Some("connection");
                 let mut nodes = vec![];
                 for p in paths(o.path.as_deref().unwrap_or_default())? {
                     let ring = p.closed;
                     let back = p.reversed();
                     let all = (0..passes).flat_map(|i| pieces(if i % 2 == 1 && !ring { &back } else { &p })).collect();
-                    nodes.extend(line(0x21, all));
+                    nodes.extend(line(if connection { 0x21 } else { 0x20 }, all));
                 }
                 let long = s.length_mm.as_ref().and_then(Size::value);
-                let block = long.map(|v| vec![USUAL_CONNECTION[0], (v * 10.0).round().clamp(1.0, 255.0) as u8, USUAL_CONNECTION[2]]);
-                item(CONNECTION, block, nodes);
-                if s.bean.unwrap_or(0) > 0 {
+                if connection {
+                    item(CONNECTION, long.map(|v| vec![USUAL_CONNECTION[0], tenths(v, 1.0), USUAL_CONNECTION[2]]), None, nodes);
+                } else {
+                    let mut block = USUAL_LINE.to_vec();
+                    block[1] = sample;
+                    if let Some(v) = long {
+                        block[3] = tenths(v, 1.0);
+                        block[4] = block[4].min(block[3]);
+                    }
+                    item(LINE, Some(block), Some(REST_OF_LINE.to_vec()), nodes);
+                }
+                if bean > 1 {
                     self.say("bean-became-passes", Severity::Changed, "a bean stitch became passes along the line");
                 }
             }
@@ -562,7 +580,7 @@ impl Out {
             b.extend(end.to_le_bytes());
             b.push(i.kind[1]);
             // on = the usual settings
-            let two = i.kind == FILL || i.kind == COLUMN;
+            let two = [FILL, COLUMN, LINE].contains(&i.kind);
             b.push(u8::from(i.settings.is_none()) | u8::from(two && i.more.is_none()) << 1);
             b.extend(i.settings.iter().chain(&i.more).flatten());
         }
@@ -611,7 +629,8 @@ impl Out {
             b.extend(USUAL_COLUMN);
             b.extend(REST_OF_COLUMN);
         }
-        b.extend(OUTLINE);
+        b.extend(USUAL_LINE);
+        b.extend(REST_OF_LINE);
         b.extend(USUAL_CONNECTION);
         b.extend([50, 5]);
         b.extend([0, 20].repeat(5));

@@ -589,12 +589,16 @@ fn curves_stay_within_a_hair() {
 fn passes_stops_and_manual_stitches() {
     let run = Object { path: Some("M 0,0 L 10,0".into()), stitch: Some(Stitch { bean: Some(1), length_mm: Some(Size::Fixed(3.0)), ..Default::default() }), after: Some(After::Stop), ..Default::default() };
     let manual = Object { points: vec![[0.0, 0.0], [3.0, 1.0], [0.0, 2.0]], ..Default::default() };
-    let (back, warnings) = there_and_back(&drawn(vec![thing(ObjectKind::Run, run), thing(ObjectKind::Manual, manual)]), [0.0; 2]);
+    let more = Object { path: Some("M 0,5 L 10,5".into()), stitch: Some(Stitch { bean: Some(2), ..Default::default() }), ..Default::default() };
+    let (back, warnings) = there_and_back(&drawn(vec![thing(ObjectKind::Run, run), thing(ObjectKind::Manual, manual), thing(ObjectKind::Run, more)]), [0.0; 2]);
     // the machine stops for a change of color
     assert_eq!(back.palette.iter().map(|t| t.hex.as_str()).collect::<Vec<_>>(), ["#123456", "#123456"]);
     let all = back.objects.unwrap();
     assert_ne!(all[0].thread, all[1].thread);
-    assert_eq!(all[0].path.as_deref(), Some("M 0,0 L 10,0 L 0,0 L 10,0"));
+    // Embird has a bean stitch that goes three times; more than that are passes
+    let bean = |o: &Object| o.stitch.as_ref().unwrap().bean;
+    assert_eq!((all[0].path.as_deref(), bean(&all[0])), (Some("M 0,0 L 10,0"), Some(1)));
+    assert_eq!((all[2].path.as_deref(), bean(&all[2])), (Some("M 0,5 L 10,5 L 0,5 L 10,5 L 0,5 L 10,5"), None));
     assert_eq!(all[0].stitch.as_ref().unwrap().length_mm, Some(Size::Fixed(3.0)));
     assert_eq!(all[1].points, [[0.0, 0.0], [3.0, 1.0], [0.0, 2.0]]);
     assert_eq!(said(&warnings), ["bean-became-passes", "stop-became-color"]);

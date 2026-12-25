@@ -17,10 +17,10 @@ pub fn document(design: &Design) -> Document {
     for o in &design.objects {
         out.add(o);
     }
-    let count = |kind| design.objects.iter().filter(|o| o.kind == kind).count() as u32;
-    if count(Kind::Outline) > 0 {
+    let unknown = design.objects.iter().filter(|o| o.kind == Kind::Outline && !matches!(o.sample, Some(SINGLE | TRIPLE))).count() as u32;
+    if unknown > 0 {
         let text = "outlines are read as a plain running line; Embird may sew them as satin or a pattern";
-        out.warn("outline-style-unknown", text.into(), Some(count(Kind::Outline)));
+        out.warn("outline-style-unknown", text.into(), Some(unknown));
     }
     if design.objects.iter().any(|o| o.kind == Kind::Fill && !o.as_satin) {
         out.warn("fill-pattern", "Embird's fill patterns have no match elsewhere; a plain fill with 4 mm stitches is used".into(), None);
@@ -192,12 +192,13 @@ impl Out<'_> {
                     }
                     let (name, given, usual) = match kind {
                         Kind::Connection => ("connection", settings.map(|s| f64::from(s[1]) / 10.0), 2.5),
-                        _ => ("outline", None, 2.0),
+                        _ => ("outline", settings.filter(|_| o.sample.is_some()).map(|s| f64::from(s[3]) / 10.0), 2.0),
                     };
+                    let bean = (o.sample == Some(TRIPLE)).then_some(1);
                     self.push(o, ObjectKind::Run, group.clone(), Object {
                         name: Some(name.into()),
                         path: Some(path(part, false)),
-                        stitch: Some(Stitch { length_mm: Some(Size::Fixed(given.unwrap_or(usual))), ..Default::default() }),
+                        stitch: Some(Stitch { length_mm: Some(Size::Fixed(given.unwrap_or(usual))), bean, ..Default::default() }),
                         guessed: list(&[("stitch.length_mm", given.is_none())]),
                         ..Default::default()
                     });
@@ -229,6 +230,10 @@ const TWICE: f64 = 1.3;
 fn length(line: &[Point]) -> f64 {
     line.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum()
 }
+
+/// Embird's samples for a line: a running stitch and a bean stitch.
+pub const SINGLE: u8 = 1;
+pub const TRIPLE: u8 = 2;
 
 /// Straight across, a step along the side, straight back.
 const PARALLEL: Option<&str> = Some("parallel");
