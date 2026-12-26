@@ -1,6 +1,6 @@
 **A test version.** It moves Embird Studio designs (`.eof`) to other embroidery programs, and designs from other programs to Embird Studio, with shapes that stay editable. A plugin for [Restitcher](https://github.com/restitcher/restitcher).
 
-**New in 0.2.1:** some satin rings with pull compensation went to Embird twice around. Convert those again. Use it with Restitcher 0.4.0 or later.
+**New in 0.2.2:** built with Restitcher 0.5.0. Designs from `.rde` files come over closer to the original. Use it with Restitcher 0.5.0 or later.
 
 **Install:** download the file for your system, drop it on the Restitcher window and choose "Add it".
 
