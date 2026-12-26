@@ -1,5 +1,7 @@
 **A test version.** It moves Embird Studio designs (`.eof`) to other embroidery programs, and designs from other programs to Embird Studio, with shapes that stay editable. A plugin for [Restitcher](https://github.com/restitcher/restitcher).
 
+**New in 0.2.0:** a design stays where it was put in the hoop, both ways. Use it with Restitcher 0.3.0 or later.
+
 **Install:** download the file for your system, drop it on the Restitcher window and choose "Add it".
 
 - **To Embird:** Embird 2026 opens the files and makes the stitches itself (Embird Editor: Insert > Studio or Sfumato Design). Expect more thread cuts than in the original. Nothing has been sewn on a machine yet.
