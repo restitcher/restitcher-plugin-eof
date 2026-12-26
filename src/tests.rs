@@ -616,3 +616,22 @@ fn what_does_not_fit_is_said_or_refused() {
     assert_eq!(said(&warnings), ["connection-left-out", "ends-left-out", "groups-left-out"]);
     assert!(warnings.iter().all(|w| w.count == Some(2)));
 }
+
+/// The page grows with the way from its middle. If it would be too large for the file, the design goes to the middle, and that is said.
+#[test]
+fn a_design_far_from_the_middle_gets_a_larger_page() {
+    let line = |x: f64| {
+        let mut doc = drawn(vec![thing(ObjectKind::Run, Object { path: Some("M 0,0 L 100,0 L 100,50".into()), ..Default::default() })]);
+        doc.hoop_center = Some([50.0 - x, 25.0]);
+        doc
+    };
+    let written = |x: f64| {
+        let (data, warnings) = crate::write::write(&line(x)).unwrap();
+        let design = file::parse(&data).unwrap();
+        (design.page, intent::document(&design).hoop_center, warnings.iter().any(|w| w.code == PLACE_LOST))
+    };
+    assert_eq!(written(0.0), ([150.0, 150.0], None, false));
+    assert_eq!(written(60.0), ([230.0, 150.0], Some([115.0, 75.0]), false));
+    assert_eq!(written(-60.0), ([230.0, 150.0], Some([115.0, 75.0]), false));
+    assert_eq!(written(300.0), ([150.0, 150.0], None, true));
+}

@@ -142,6 +142,8 @@ pub struct Design {
     pub objects: Vec<Object>,
     /// Openings without a fill before them.
     pub lost_openings: u32,
+    /// Its size in mm.
+    pub page: Point,
 }
 
 struct Data<'a> {
@@ -401,5 +403,6 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
         fill: fill.map(|k| data[k..k + 37].to_vec()),
         objects,
         lost_openings,
+        page: [0xda, 0xde].map(|at| f64::from(u32_at(data, at)) / 10.0),
     })
 }

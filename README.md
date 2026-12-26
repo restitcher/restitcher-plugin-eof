@@ -52,6 +52,7 @@ Embird Editor, Insert > Studio or Sfumato Design, then select everything and gen
 
 - **Fills** with their holes, density and angle; **satins** as columns, with their sides, the directions of the stitches and the density; **lines** as
   outlines with a single or triple stitch and their stitch length; **manual stitches** point by point.
+- **Place on the hoop:** the middle of the page is the middle of the hoop. A design that was put somewhere else stays there.
 - **Underlay:** center, edge and zigzag, with the distance of the zigzag. How far it stays from the edge is up to Embird.
 - **Pull compensation**, in steps of 0.1 mm. If the two sides of a satin differ, it becomes part of the shape.
 - A satin that isn't one plain column, with branches for example, becomes an automatic column: Embird finds the directions of the stitches.

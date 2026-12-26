@@ -37,6 +37,10 @@ pub fn document(design: &Design) -> Document {
         out.warn("opening-without-fill", "openings that don't follow a fill are left out".into(), Some(design.lost_openings));
     }
     out.doc.objects = Some(out.objects);
+    // The middle of the hoop is the middle of the page. A page without a size that makes sense says nothing.
+    if design.page.iter().all(|v| (1.0..5000.0).contains(v)) {
+        let _ = plugin_common::place::put(&mut out.doc, design.page.map(|v| v / 2.0)); // it only fails for paths that aren't ours
+    }
     out.doc.ext.insert("eof".into(), ext(json!({"stitches": design.stitches})));
     out.doc
 }

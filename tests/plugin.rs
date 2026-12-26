@@ -30,3 +30,19 @@ fn what_it_writes_it_reads() {
     let back = plugin.read(&file).unwrap();
     assert_eq!((back.palette[0].hex.as_str(), back.objects.unwrap().len()), ("#ff0000", 1));
 }
+
+/// From here to Ink/Stitch and ZigZag, from each of them to here, and back: where is the design on the hoop?
+#[test]
+fn a_design_keeps_its_place_on_the_hoop() {
+    let own = Plugin::load(Path::new(env!("CARGO_BIN_EXE_restitcher-plugin-eof"))).unwrap();
+    let all = [
+        own,
+        Plugin::built_in(|words, input| restitcher_plugin_inkstitch::PLUGIN.answer(words, || Ok(input.into()))).unwrap(),
+        Plugin::built_in(|words, input| restitcher_plugin_zigzag::PLUGIN.answer(words, || Ok(input.into()))).unwrap(),
+    ];
+    let folder = tempfile::tempdir().unwrap();
+    let out = restitcher_core::kit::place(&all.iter().collect::<Vec<_>>(), folder.path()).unwrap();
+    assert_eq!(out.failed, Vec::<String>::new());
+    let announced = out.passed.iter().filter(|p| p.contains("announced")).count();
+    assert_eq!((out.passed.len(), announced), (3 * 3 * 5, 0));
+}

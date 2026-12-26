@@ -11,6 +11,7 @@ use embroidery_intent::*;
 use plugin_common::column::{column, moved};
 use plugin_common::geometry::{inside, length, parse, Matrix, Path, Seg};
 use plugin_common::pairs::paired;
+use plugin_common::place::lost;
 use std::collections::{BTreeMap, HashMap};
 
 const UNITS: f64 = 120.0; // per millimetre
@@ -107,7 +108,7 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Vec<Warning>), String> {
     }
     // what Embird itself calls a design without a name
     let title = doc.title.as_deref().filter(|t| !t.is_empty()).unwrap_or("Design Name");
-    let data = out.file(title)?;
+    let data = out.file(title, doc)?;
     let said = std::mem::take(&mut out.said).into_iter();
     out.warnings.extend(said.map(|(code, (severity, text, n))| Warning { count: Some(n), ..Warning::new(code, severity, None, text) }));
     Ok((data, out.warnings))
@@ -559,7 +560,7 @@ impl Out {
         Ok(())
     }
 
-    fn file(&self, title: &str) -> Result<Vec<u8>, String> {
+    fn file(&mut self, title: &str, doc: &Document) -> Result<Vec<u8>, String> {
         let all = || self.items.iter().flat_map(|i| &i.nodes).flat_map(|n| &n.pieces).flat_map(|p| [Some(p.from), Some(p.to), p.half]).flatten();
         let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
         for p in all() {
@@ -571,9 +572,19 @@ impl Out {
         if size.iter().any(|v| *v > LARGEST) {
             return Err(format!("the design is {:.0} x {:.0} mm; this kind of file has room for {LARGEST} x {LARGEST} mm", size[0], size[1]));
         }
-        // in the middle of a page with some room around it
-        let page = size.map(|v| if v > PAGE { ((v + 5.0) / 10.0).ceil() * 10.0 } else { PAGE });
-        let shift = [0, 1].map(|i| (page[i] - low[i] - high[i]) / 2.0);
+        // The middle of the hoop is the middle of the page, with some room around the design. Without a place of its own the design goes there.
+        let page = |hoop: Point| {
+            let room = [0, 1].map(|i| 2.0 * (high[i] - hoop[i]).max(hoop[i] - low[i]));
+            room.map(|v| if v > PAGE { ((v + 5.0) / 10.0).ceil() * 10.0 } else { PAGE })
+        };
+        let middle = [0, 1].map(|i| (low[i] + high[i]) / 2.0);
+        let mut hoop = doc.hoop_center.unwrap_or(middle);
+        if page(hoop).iter().any(|v| *v > LARGEST) {
+            self.warnings.extend(lost(doc, "a page this large doesn't fit in the file, so Restitcher"));
+            hoop = middle;
+        }
+        let page = page(hoop);
+        let shift = [0, 1].map(|i| page[i] / 2.0 - hoop[i]);
         let at = |p: Point| [0, 1].map(|i| ((p[i] + shift[i]) * UNITS).round().clamp(0.0, 65535.0) as u16);
 
         let count = |n: usize| u32::try_from(n).map_err(|_| "the design is too large".to_string());
